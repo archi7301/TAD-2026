@@ -1,0 +1,2 @@
+spell double(n: octet) -> octet = n + n;
+ritual main() = open chant 0; close
