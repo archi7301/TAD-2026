@@ -5,6 +5,7 @@
 #include "../Common/Log.h"
 #include "../Lexer/Lexer.h"
 #include "../Syntax/MFST.h"
+#include "../Semantic/Semantic.h"
 
 static void PrintError(const Error::Entry& e)
 {
@@ -64,15 +65,31 @@ int wmain(int argc, wchar_t* argv[])
 				Log::WriteIdTable(log, lex.idTable);
 
 				const auto grammar = GRB::getGreibach();
-				const auto result = MFST::parse(lex.lexTable, grammar, &std::cout);
+				const auto syntax = MFST::parse(lex.lexTable, grammar, &std::cout);
 
-				if (!result.accepted)
-					throw result.errors[0].value_or(Error::geterror(200));
+				if (!syntax.accepted)
+					throw syntax.errors[0].value_or(Error::geterror(200));
 
 				std::ostringstream rules;
-				MFST::writeRules(result, grammar, rules);
+				MFST::writeRules(syntax, grammar, rules);
 				Log::WriteSection(log, LOG_SECT_TREE);
 				Log::WriteLine(log, rules.str().c_str());
+
+				const auto semanticErrors = Semantic::Analyze(lex.lexTable, lex.idTable);
+
+				Log::WriteLine(log, "Таблица идентификаторов после семантики");
+				Log::WriteIdTable(log, lex.idTable);
+
+				if (!semanticErrors.empty())
+				{
+					Log::WriteSection(log, LOG_SECT_ERRORS);
+					for (const auto& error : semanticErrors)
+					{
+						PrintError(error);
+						Log::WriteError(log, error);
+					}
+					result = 1;
+				}
 
 				Log::Flush(log);
 			}
