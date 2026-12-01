@@ -22,7 +22,13 @@ namespace Semantic
     };
 
     using Library = std::array<LibEntry, 4>;
-    using ScopeStack = std::vector<std::vector<int>>;
+    struct Scope
+    {
+        std::string name;
+        std::vector<int> ids;
+    };
+
+    using ScopeStack = std::vector<Scope>;
 
     static IT::ID_DATA_TYPE read_type(const LT::Entry& token)
     {
@@ -41,7 +47,7 @@ namespace Semantic
         return nullptr;
     }
 
-    static const Block* find_block(const std::vector<Block>& blocks, 
+    static const Block* find_block(const std::vector<Block>& blocks,
         const std::vector<IT::Entry>& ids, const std::string& name)
     {
         for (const auto& block : blocks)
@@ -52,21 +58,11 @@ namespace Semantic
         return nullptr;
     }
 
-    static int find_param(const Block& block, const std::vector<IT::Entry>& ids, const std::string& name)
-    {
-        for (int id : block.params)
-        {
-            if (ids[id].name == name)
-                return id;
-        }
-        return IT::TI_NULLIDX;
-    }
-
     static int find_visible_value(const ScopeStack& scopes, const std::vector<IT::Entry>& ids, const std::string& name)
     {
         for (auto itScope = scopes.rbegin(); itScope != scopes.rend(); ++itScope)
         {
-            for (int id : *itScope)
+            for (int id : itScope->ids)
             {
                 if (ids[id].name == name)
                     return id;
@@ -75,52 +71,62 @@ namespace Semantic
         return IT::TI_NULLIDX;
     }
 
-    static void analyze_decl(
-        std::size_t& cursor,
-        ScopeStack& scopes,
+    enum class CallContext
+    {
+        Expression,
+        Statement
+    };
+
+    static void resolve_call(
+        std::size_t pos,
+        CallContext context,
+        const ScopeStack& scopes,
         LT::LexTable& lt,
         IT::IdTable& it,
         const std::vector<Block>& blocks,
         const Library& lib,
         std::vector<Error::Entry>& errors)
     {
-		auto& tokens = lt.table;
-		auto& ids = it.table;
+        auto& token = lt.table[pos];
+        const auto& ids = it.table;
+        const auto& name = ids[token.idxTI].name;
+        const bool inStatement = context == CallContext::Statement;
 
-		const std::size_t namePos = cursor + 1;
-		const int id = tokens[namePos].idxTI;
-		const std::string name = ids[id].name;
-
-		const IT::ID_TYPE kind = tokens[cursor].lexema == LEX_RUNE
-			? IT::ID_TYPE::RUNE
-			: IT::ID_TYPE::FLUX;
-
-		const IT::ID_DATA_TYPE type = read_type(tokens[cursor + 3]);
-
-        bool isValid = true;
-		if (find_lib(lib, name))
-		{
-			errors.push_back(Error::geterrorin(306, tokens[namePos].sn, tokens[namePos].pos));
-			isValid = false;
-		}
-
-        else if (find_block(blocks, ids, name) != nullptr || find_visible_value(scopes, ids, name) != IT::TI_NULLIDX)
+        if (find_visible_value(scopes, ids, name) != IT::TI_NULLIDX)
         {
-            errors.push_back(Error::geterrorin(302, tokens[namePos].sn, tokens[namePos].pos));
-            isValid = false;
+            errors.push_back(Error::geterrorin(inStatement ? 205 : 204, token.sn, token.pos));
+            return;
         }
 
-        cursor += 5;
-		analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+        if (const auto* builtin = find_lib(lib, name))
+        {
+            if (builtin->idx == IT::TI_NULLIDX)
+                errors.push_back(Error::geterrorin(305, token.sn, token.pos));
+            else if (inStatement)
+                errors.push_back(Error::geterrorin(205, token.sn, token.pos));
+            else
+                token.idxTI = builtin->idx;
+            return;
+        }
 
-		if (isValid)
-		{
-			auto& entry = ids[id];
-			entry.id_type = kind;
-			entry.id_data_type = type;
-			scopes.back().push_back(id);
-		}
+        const auto* target = find_block(blocks, ids, name);
+        if (!target)
+        {
+            errors.push_back(Error::geterrorin(303, token.sn, token.pos));
+            return;
+        }
 
+        const bool isProcedure = ids[target->id].id_type == IT::ID_TYPE::PROC;
+        if (isProcedure && name == "main")
+            errors.push_back(Error::geterrorin(317, token.sn, token.pos));
+        else if (target->decl > pos)
+            errors.push_back(Error::geterrorin(304, token.sn, token.pos));
+        else if (isProcedure && !inStatement)
+            errors.push_back(Error::geterrorin(314, token.sn, token.pos));
+        else if (!isProcedure && inStatement)
+            errors.push_back(Error::geterrorin(205, token.sn, token.pos));
+        else
+            token.idxTI = target->id;
     }
 
     static void analyze_expr_to_semi(
@@ -132,7 +138,88 @@ namespace Semantic
         const Library& lib,
         std::vector<Error::Entry>& errors)
     {
+        auto& tokens = lt.table;
 
+        while (cursor < tokens.size() && tokens[cursor].lexema != LEX_SEMICOLON)
+        {
+            auto& token = tokens[cursor];
+            auto& ids = it.table;
+
+            if (token.lexema == LEX_ID)
+            {
+                const bool hasLeftParen = (cursor + 1 < tokens.size() && tokens[cursor + 1].lexema == LEX_LEFTHESIS);
+                const bool hasTildeArrow = (cursor > 0 && tokens[cursor - 1].lexema == LEX_TILDE_ARROW);
+
+                if (hasLeftParen || hasTildeArrow)
+                {
+                    resolve_call(cursor, CallContext::Expression, scopes, lt, it, blocks, lib, errors);
+                }
+                else
+                {
+                    const int id = find_visible_value(scopes, ids, ids[token.idxTI].name);
+                    if (id == IT::TI_NULLIDX)
+                    {
+                        errors.push_back(Error::geterrorin(303, token.sn, token.pos));
+                    }
+                    else
+                        token.idxTI = id;
+                }
+            }
+            ++cursor;
+        }
+
+        if (cursor < tokens.size() && tokens[cursor].lexema == LEX_SEMICOLON)
+            ++cursor;
+    }
+
+    static void analyze_decl(
+        std::size_t& cursor,
+        ScopeStack& scopes,
+        LT::LexTable& lt,
+        IT::IdTable& it,
+        const std::vector<Block>& blocks,
+        const Library& lib,
+        std::vector<Error::Entry>& errors)
+    {
+        auto& tokens = lt.table;
+        auto& ids = it.table;
+
+        const std::size_t namePos = cursor + 1;
+        const int id = tokens[namePos].idxTI;
+        const std::string name = ids[id].name;
+
+        const IT::ID_TYPE kind = tokens[cursor].lexema == LEX_RUNE
+            ? IT::ID_TYPE::RUNE
+            : IT::ID_TYPE::FLUX;
+
+        const IT::ID_DATA_TYPE type = read_type(tokens[cursor + 3]);
+
+        const auto* target = find_block(blocks, ids, name);
+        bool isValid = true;
+        if (find_lib(lib, name))
+        {
+            errors.push_back(Error::geterrorin(306, tokens[namePos].sn, tokens[namePos].pos));
+            isValid = false;
+        }
+
+        else if ((target && target->decl < namePos)
+            || find_visible_value(scopes, ids, name) != IT::TI_NULLIDX)
+        {
+            errors.push_back(Error::geterrorin(302, tokens[namePos].sn, tokens[namePos].pos));
+            isValid = false;
+        }
+
+        cursor += 5;
+        analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+
+        if (isValid)
+        {
+            auto& entry = ids[id];
+            entry.id_type = kind;
+            entry.id_data_type = type;
+            entry.scope = scopes.back().name;
+            scopes.back().ids.push_back(id);
+        }
     }
 
     static void analyze_assignment(
@@ -144,23 +231,23 @@ namespace Semantic
         const Library& lib,
         std::vector<Error::Entry>& errors)
     {
-		auto& tokens = lt.table;
-		auto& ids = it.table;
+        auto& tokens = lt.table;
+        auto& ids = it.table;
 
-		auto& target = tokens[cursor];
-		const int id = find_visible_value(scopes, ids, ids[target.idxTI].name);
+        auto& target = tokens[cursor];
+        const int id = find_visible_value(scopes, ids, ids[target.idxTI].name);
 
-		if (id == IT::TI_NULLIDX)
-			errors.push_back(Error::geterrorin(303, target.sn, target.pos));
+        if (id == IT::TI_NULLIDX)
+            errors.push_back(Error::geterrorin(303, target.sn, target.pos));
         else
         {
             target.idxTI = id;
-            if (ids[id].id_type == IT::ID_TYPE::FLUX)
-				errors.push_back(Error::geterrorin(311, target.sn, target.pos));
-
-			cursor += 2;
-			analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+            if (ids[id].id_type != IT::ID_TYPE::FLUX)
+                errors.push_back(Error::geterrorin(311, target.sn, target.pos));
         }
+
+        cursor += 2;
+        analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
     }
 
     static void analyze_proc_call(
@@ -172,8 +259,20 @@ namespace Semantic
         const Library& lib,
         std::vector<Error::Entry>& errors)
     {
-
+        resolve_call(cursor, CallContext::Statement, scopes, lt, it, blocks, lib, errors);
+        ++cursor;
+        analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
     }
+
+    static void analyze_stmt(
+        std::size_t& cursor,
+        std::size_t bodyEnd,
+        ScopeStack& scopes,
+        LT::LexTable& lt,
+        IT::IdTable& it,
+        const std::vector<Block>& blocks,
+        const Library& lib,
+        std::vector<Error::Entry>& errors);
 
     static void analyze_cycle(
         std::size_t& cursor,
@@ -183,7 +282,19 @@ namespace Semantic
         IT::IdTable& it,
         const std::vector<Block>& blocks,
         const Library& lib,
-        std::vector<Error::Entry>& errors);
+        std::vector<Error::Entry>& errors)
+    {
+        const std::string scope = scopes.back().name + "/" + std::to_string(cursor);
+        ++cursor;
+        scopes.push_back({ scope, {} });
+        analyze_stmt(cursor, end, scopes, lt, it, blocks, lib, errors);
+
+        // Имена из тела цикла не видны в условии until.
+        scopes.pop_back();
+
+        ++cursor;
+        analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+    }
 
     static void analyze_stmt(
         std::size_t& cursor,
@@ -201,28 +312,30 @@ namespace Semantic
         {
             switch (tokens[cursor].lexema)
             {
-                case LEX_RUNE:
-                case LEX_FLUX:
-                    analyze_decl(cursor, scopes, lt, it, blocks, lib, errors);
-                    break;
+            case LEX_RUNE:
+            case LEX_FLUX:
+                analyze_decl(cursor, scopes, lt, it, blocks, lib, errors);
+                break;
 
-                case LEX_CHANT:
-                    ++cursor;
-					analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+            case LEX_CHANT:
+                ++cursor;
+                analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
+                break;
 
-                case LEX_ID:
-                    if (tokens[cursor + 1].lexema == LEX_LEFT_ARROW)
-						analyze_assignment(cursor, scopes, lt, it, blocks, lib, errors);
-                    else
-						analyze_proc_call(cursor, scopes, lt, it, blocks, lib, errors);
+            case LEX_ID:
+                if (tokens[cursor + 1].lexema == LEX_LEFT_ARROW)
+                    analyze_assignment(cursor, scopes, lt, it, blocks, lib, errors);
+                else
+                    analyze_proc_call(cursor, scopes, lt, it, blocks, lib, errors);
+                break;
 
-                case LEX_CYCLE:
-					analyze_cycle(cursor, bodyEnd, scopes, lt, it, blocks, lib, errors);
-					break;
+            case LEX_CYCLE:
+                analyze_cycle(cursor, bodyEnd, scopes, lt, it, blocks, lib, errors);
+                break;
 
-				default:
-					++cursor;
-					break;
+            default:
+                ++cursor;
+                break;
 
             }
         }
@@ -301,58 +414,14 @@ namespace Semantic
 
         for (const auto& block : blocks)
         {
-            if (ids[block.id].id_type != IT::ID_TYPE::PROC)
-            {
-                ScopeStack scopes;
-                scopes.push_back(block.params);
-                size_t cursor = block.bodyBegin;
+            const auto& decl = ids[block.id];
+            ScopeStack scopes{ {decl.name, block.params} };
+            std::size_t cursor = block.bodyBegin;
 
-				analyze_stmt(cursor, block.bodyEnd, scopes, lt, it, blocks, lib, errors);
-                continue;
-            }
-                
-            if (ids[block.id].id_type != IT::ID_TYPE::FUNC)
-                continue;
-
-            for (std::size_t pos = block.bodyBegin; pos < block.bodyEnd; ++pos)
-            {
-                auto& token = tokens[pos];
-                if (token.lexema != LEX_ID)
-                    continue;
-
-                const auto& name = ids[token.idxTI].name;
-                const bool isCall = tokens[pos + 1].lexema == LEX_LEFTHESIS
-                    || tokens[pos - 1].lexema == LEX_TILDE_ARROW;
-
-                if (!isCall)
-                {
-                    const int param = find_param(block, ids, name);
-                    if (param == IT::TI_NULLIDX)
-                        errors.push_back(Error::geterrorin(303, token.sn, token.pos));
-                    else
-                        token.idxTI = param;
-                    continue;
-                }
-
-                if (const auto* builtin = find_lib(lib, name))
-                {
-                    if (builtin->idx == IT::TI_NULLIDX)
-                        errors.push_back(Error::geterrorin(305, token.sn, token.pos));
-                    else
-                        token.idxTI = builtin->idx;
-                    continue;
-                }
-
-                const auto* target = find_block(blocks, ids, name);
-                if (!target)
-                    errors.push_back(Error::geterrorin(303, token.sn, token.pos));
-                else if (target->decl > pos)
-                    errors.push_back(Error::geterrorin(304, token.sn, token.pos));
-                else if (ids[target->id].id_type == IT::ID_TYPE::PROC)
-                    errors.push_back(Error::geterrorin(314, token.sn, token.pos));
-                else
-                    token.idxTI = target->id;
-            }
+            if (decl.id_type == IT::ID_TYPE::PROC)
+                analyze_stmt(cursor, block.bodyEnd, scopes, lt, it, blocks, lib, errors);
+            else
+                analyze_expr_to_semi(cursor, scopes, lt, it, blocks, lib, errors);
         }
 
         return errors;
