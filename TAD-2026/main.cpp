@@ -61,8 +61,6 @@ int wmain(int argc, wchar_t* argv[])
 
 			else
 			{
-				Log::WriteLexTable(log, lex.lexTable);
-				Log::WriteIdTable(log, lex.idTable);
 
 				const auto grammar = GRB::getGreibach();
 				const auto syntax = MFST::parse(lex.lexTable, grammar, &std::cout);
@@ -70,15 +68,15 @@ int wmain(int argc, wchar_t* argv[])
 				if (!syntax.accepted)
 					throw syntax.errors[0].value_or(Error::geterror(200));
 
+				const auto semanticErrors = Semantic::Analyze(lex.lexTable, lex.idTable);
+
+				Log::WriteLexTable(log, lex.lexTable);
+				Log::WriteIdTable(log, lex.idTable);
+
 				std::ostringstream rules;
 				MFST::writeRules(syntax, grammar, rules);
 				Log::WriteSection(log, LOG_SECT_TREE);
 				Log::WriteLine(log, rules.str().c_str());
-
-				const auto semanticErrors = Semantic::Analyze(lex.lexTable, lex.idTable);
-
-				Log::WriteLine(log, "Таблица идентификаторов после семантики");
-				Log::WriteIdTable(log, lex.idTable);
 
 				if (!semanticErrors.empty())
 				{
