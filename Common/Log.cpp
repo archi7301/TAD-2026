@@ -235,6 +235,8 @@ namespace Log
             }
 
             log.file << entry.lexema;
+            if (entry.idxTI != LT::LT_TI_NULLIDX)
+                log.file << '[' << entry.idxTI << ']';
         }
 
         if (line != 0)
@@ -246,8 +248,18 @@ namespace Log
         if (!log.file.is_open())
             return;
 
+        constexpr int scopeTitleWidth = 7;
+        int scopeWidth = 12;
+        for (const auto& entry : table.table)
+        {
+            const int width = static_cast<int>(entry.scope.size());
+            if (width > scopeWidth)
+                scopeWidth = width;
+        }
+
         WriteSection(log, LOG_SECT_IDS);
-        log.file << "Индекс | Вид     | Тип   | Первая лексема | Имя / значение\n";
+        log.file << "Индекс | Вид     | Тип   | Первая лексема | Область"
+            << std::string(scopeWidth - scopeTitleWidth, ' ') << " | Имя / значение\n";
         const auto flags = log.file.flags();
         log.file << std::left;
 
@@ -301,6 +313,7 @@ namespace Log
                 << std::setw(7) << idTypeStr << " | "
                 << std::setw(5) << dataTypeStr << " | "
                 << std::setw(14) << entry.idx_first_LE << " | "
+                << std::setw(scopeWidth) << (entry.scope.empty() ? "-" : entry.scope.c_str()) << " | "
                 << nameOrValue << '\n';
         }
 
