@@ -6,13 +6,13 @@ spell double(n: octet) -> octet = n + n;
 spell add(a: octet, b: octet) -> octet = a + b;
 
 spell is_even(n: octet) -> truth =
-    n mask 1 == 0;
+    n & 1 == 0;
 
 spell clamp(n: octet) -> octet =
     when n > 100 then 100 else n;
 
 spell bits(a: octet, b: octet) -> octet =
-    (flip a mask b) fuse (a * 2 - 1);
+    (~a & b) | (a * 2 - 1);
 
 ritual show(label: octet) =
 open
