@@ -48,6 +48,7 @@ namespace Lexer
         AddWord(rules, "rune", LEX_RUNE);
         AddWord(rules, "flux", LEX_FLUX);
         AddWord(rules, "chant", LEX_CHANT);
+        AddWord(rules, "listen", LEX_LISTEN);
         AddWord(rules, "when", LEX_WHEN);
         AddWord(rules, "then", LEX_THEN);
         AddWord(rules, "else", LEX_ELSE);
@@ -57,9 +58,9 @@ namespace Lexer
         AddWord(rules, "truth", LEX_TRUTH, LT::ATTR_TRUTH);
         AddWord(rules, "yes", LEX_YES);
         AddWord(rules, "no", LEX_NO);
-        AddWord(rules, "fuse", LEX_FUSE);
-        AddWord(rules, "mask", LEX_MASK);
-        AddWord(rules, "flip", LEX_FLIP);
+        AddWord(rules, "|", LEX_FUSE);
+        AddWord(rules, "&", LEX_MASK);
+        AddWord(rules, "~", LEX_FLIP);
 
         AddWord(rules, ";", LEX_SEMICOLON);
         AddWord(rules, ",", LEX_COMMA);
@@ -79,41 +80,33 @@ namespace Lexer
         AddWord(rules, "!=", LEX_NOT_EQUAL);
 
         {
-            Rule rule;
-            rule.fst = FST::Create(2);
+            Rule rule{ FST::Create(2), LEX_ID };
             FST::AddRelation(rule.fst, 0, FST::ANY_LETTER, 1);
             FST::AddRelation(rule.fst, 1, FST::ANY_LETTER, 1);
             FST::AddRelation(rule.fst, 1, FST::ANY_DIGIT, 1);
             FST::AddRelation(rule.fst, 1, '_', 1);
             FST::SetFinal(rule.fst, 1);
-
-            rule.lexema = LEX_ID;
             rules.push_back(std::move(rule));
         }
 
         {
-            Rule rule;
-            rule.fst = FST::Create(3);
+            Rule rule{ FST::Create(3), LEX_INT_LITERAL };
             FST::AddRelation(rule.fst, 0, '0', 1);
             for (char ch = '1'; ch <= '9'; ++ch)
                 FST::AddRelation(rule.fst, 0, ch, 2);
+
             FST::AddRelation(rule.fst, 2, FST::ANY_DIGIT, 2);
             FST::SetFinal(rule.fst, 1);
             FST::SetFinal(rule.fst, 2);
-
-            rule.lexema = LEX_INT_LITERAL;
             rules.push_back(std::move(rule));
         }
 
         {
-            Rule rule;
-            rule.fst = FST::Create(3);
+            Rule rule{ FST::Create(3), LEX_STR_LITERAL };
             FST::AddRelation(rule.fst, 0, '\'', 1);
             FST::AddRelation(rule.fst, 1, FST::STRING_CHAR, 1);
             FST::AddRelation(rule.fst, 1, '\'', 2);
             FST::SetFinal(rule.fst, 2);
-
-            rule.lexema = LEX_STR_LITERAL;
             rules.push_back(std::move(rule));
         }
 
@@ -294,18 +287,13 @@ namespace Lexer
 
         while (NextToken(in.text, cursor, token))
         {
-            int error = TokenError(token);
-            const Rule* rule = nullptr;
-            if (error == 0)
-            {
-                rule = Classify(rules, token.text);
-                if (rule == nullptr)
-                    error = 102;
-            }
+            const int error = TokenError(token);
+            const Rule* rule = error == 0 ? Classify(rules, token.text) : nullptr;
 
-            if (error != 0)
+            if (!rule)
             {
-                result.errors.push_back(Error::geterrorin(error, token.line, token.pos));
+                const int code = error == 0 ? 102 : error;
+                result.errors.push_back(Error::geterrorin(code, token.line, token.pos));
                 continue;
             }
 
