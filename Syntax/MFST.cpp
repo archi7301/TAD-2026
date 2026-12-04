@@ -79,23 +79,20 @@ namespace MFST
 
             char tape[traceWidth];
             char stack[traceWidth];
-            std::size_t tapeSize = 0;
-            std::size_t stackSize = 0;
 
-            while (tapeSize < traceWidth && state.position + tapeSize <= state.tokens.size())
-            {
-                tape[tapeSize] = GRB::symbolChar(tokenAt(state, state.position + tapeSize));
-                ++tapeSize;
-            }
+            const std::size_t inputSize = state.tokens.size() + 1;
+            const std::size_t tapeSize = state.position < inputSize
+                ? std::min<std::size_t>(traceWidth, inputSize - state.position)
+                : 0;
+            const std::size_t stackSize = std::min<std::size_t>(traceWidth, state.stack.size());
 
-            while (stackSize < traceWidth && stackSize < state.stack.size())
-            {
-                stack[stackSize] = GRB::symbolChar(state.stack[state.stack.size() - 1 - stackSize]);
-                ++stackSize;
-            }
+            for (std::size_t i = 0; i < tapeSize; ++i)
+                tape[i] = GRB::symbolChar(tokenAt(state, state.position + i));
 
-            writeRow(*state.trace, std::to_string(state.traceStep), rule,
-                     {tape, tapeSize}, {stack, stackSize});
+            for (std::size_t i = 0; i < stackSize; ++i)
+                stack[i] = GRB::symbolChar(state.stack[state.stack.size() - 1 - i]);
+
+            writeRow(*state.trace, std::to_string(state.traceStep), rule, {tape, tapeSize}, {stack, stackSize});
         }
 
         void saveError(State& state, int code)

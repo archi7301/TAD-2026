@@ -121,6 +121,7 @@ namespace GRB
                 {T(LEX_FLUX), Binding},
                 {id, AfterInstructionName},
                 {T(LEX_CHANT), Output},
+                {T(LEX_LISTEN), id, semi},
                 {T(LEX_CYCLE), LoopBody}
             };
 
@@ -214,8 +215,7 @@ namespace GRB
                 const Symbol receiverName = exprSymbol(end, State::ReceiverName);
                 const Symbol afterReceiver = exprSymbol(end, State::AfterReceiver);
 
-                const auto firstOperand = operandStarts(operand, afterName, afterOperand);
-                const auto comparedStarts = operandStarts(comparedOperand, comparedName, afterComparison);
+                auto firstOperand = operandStarts(operand, afterName, afterOperand);
                 auto expressionStarts = firstOperand;
                 expressionStarts.push_back({
                     T(LEX_WHEN), exprSymbol(End::Then), exprSymbol(End::Else), expression
@@ -244,10 +244,10 @@ namespace GRB
                 receiverWithCall.push_back({left, Args, afterReceiver});
 
                 grammar.emplace(expression, RuleData{InvalidExpression, std::move(expressionStarts)});
-                grammar.emplace(operand, RuleData{InvalidExpression, firstOperand});
+                grammar.emplace(operand, RuleData{ InvalidExpression, std::move(firstOperand) });
                 grammar.emplace(afterOperand, RuleData{ending.error, std::move(beforeComparison)});
                 grammar.emplace(afterName, RuleData{ending.error, std::move(withCall)});
-                grammar.emplace(comparedOperand, RuleData{InvalidExpression, comparedStarts});
+                grammar.emplace(comparedOperand, RuleData{ InvalidExpression, operandStarts(comparedOperand, comparedName, afterComparison) });
                 grammar.emplace(afterComparison, RuleData{ending.error, std::move(afterComparisonRules)});
                 grammar.emplace(comparedName, RuleData{ending.error, std::move(comparedWithCall)});
                 grammar.emplace(receiver, RuleData{InvalidExpression, {{id, receiverName}}});
@@ -270,22 +270,23 @@ namespace GRB
             defineProgram(grammar);
             defineExpressions(grammar);
 
-            // В форме Грейбах терминалы после первого символа заменяются правилами вида [t] -> t.
+            /// После первого символа терминалы заменяются нетерминалами вида [t] -> t.
             for (auto& entry : grammar)
             {
-                auto& def = entry.second;
-                for (auto& production : def.alternatives)
+                RuleData& rule = entry.second;
+                const int aliasBase = (rule.error - InvalidProgram + 1) * tokenAlphabetSize;
+
+                for (auto& production : rule.alternatives)
                 {
-                    for (std::size_t index = 1; index < production.size(); ++index)
+                    for (std::size_t i = 1; i < production.size(); ++i)
                     {
-                        const Symbol terminal = production[index];
-                        if (terminal > 0)
-                        {
-                            const int code = (def.error - InvalidProgram + 1) * tokenAlphabetSize;
-                            const Symbol alias = static_cast<Symbol>(-(code + terminal));
-                            grammar.emplace(alias, RuleData{def.error, {{terminal}}});
-                            production[index] = alias;
-                        }
+                        const Symbol terminal = production[i];
+                        if (terminal <= 0)
+                            continue;
+
+                        const Symbol alias = static_cast<Symbol>(-(aliasBase + terminal));
+                        grammar.emplace(alias, RuleData{ rule.error, {{terminal}} });
+                        production[i] = alias;
                     }
                 }
             }
