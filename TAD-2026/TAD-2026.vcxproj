@@ -145,6 +145,9 @@
     <ProjectReference Include="..\Lexer\Lexer.vcxproj">
       <Project>{3b7642bd-3ca0-4c5a-90a1-b2bbad1d45bd}</Project>
     </ProjectReference>
+    <ProjectReference Include="..\PolishNotation\PolishNotation.vcxproj">
+      <Project>{27dbf1e0-4b9d-4b3d-b7f3-c9f0e8b051aa}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\Semantic\Semantic.vcxproj">
       <Project>{70ba5316-1be9-4cd4-8742-50b1864a1651}</Project>
     </ProjectReference>
