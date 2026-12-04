@@ -1,9 +1,10 @@
-#include "stdadx.h"
 #include "IT.h"
+#include "Error.h"
+#include <utility>
 
 namespace IT
 {
-	IdTable Create(size_t reserve_size)
+	IdTable Create(std::size_t reserve_size)
 	{
 		IdTable id_table;
 		id_table.table.reserve(reserve_size);
@@ -12,11 +13,14 @@ namespace IT
 
 	void Add(IdTable& idtable, Entry entry)
 	{
-		idtable.table.push_back(entry);
+		idtable.table.push_back(std::move(entry));
 	}
 
 	const Entry& GetEntry(const IdTable& idtable, int n)
 	{
+		if (n < 0 || static_cast<std::size_t>(n) >= idtable.table.size())
+			throw ERROR_THROW(0);
+
 		return idtable.table[n];
 	}
 

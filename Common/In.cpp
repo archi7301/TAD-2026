@@ -1,149 +1,114 @@
 #include "stdadx.h"
 #include "In.h"
-#include "Error.h"
+
+#include <filesystem>
+#include <fstream>
 
 namespace In
 {
-	enum Cls { F, T, S, R, I };
-	enum State { ST_NORMAL, ST_STRING, ST_COMMENT };
+    enum CharClass { Forbidden, Code, Printable, Cyrillic };
+    enum State { Normal, String, Comment };
 
-	static Cls table[256];
+    static void FillTable(CharClass table[])
+    {
+        for (int ch = 0x20; ch <= 0x7E; ++ch)
+            table[ch] = Printable;
 
-	static void FillTable()
-	{
-		for (size_t i = 0; i < 256; i++)
-			table[i] = F;
+        for (int ch = 'a'; ch <= 'z'; ++ch)
+            table[ch] = Code;
 
-		for (char ch = 'a'; ch <= 'z'; ch++) table[(unsigned char)ch] = T;
-		for (char ch = '0'; ch <= '9'; ch++) table[(unsigned char)ch] = T;
+        for (int ch = '0'; ch <= '9'; ++ch)
+            table[ch] = Code;
 
-		const char special_T[] = "+-*<>=!~():,;'_ ";
-		for (size_t i = 0; special_T[i] != '\0'; i++)
-			table[(unsigned char)special_T[i]] = T;
+        for (const char* ch = "+-*<>=!~&|():,;'_ \t"; *ch; ++ch)
+            table[static_cast<unsigned char>(*ch)] = Code;
 
-		table[0x09] = T;  // tab
-		table[0x0A] = T;  // LF
-		table[0x0D] = I;  // CR
+        // Кириллица Windows-1251 допускается в комментариях.
+        table[0xA8] = Cyrillic;
+        table[0xB8] = Cyrillic;
+        for (int ch = 0xC0; ch <= 0xFF; ++ch)
+            table[ch] = Cyrillic;
+    }
 
-		for (size_t i = 0x20; i <= 0x7E; i++)
-			if (table[i] == F)
-				table[i] = S;
+    static std::string ReadFile(const wchar_t* path)
+    {
+        std::ifstream file(std::filesystem::path(path), std::ios::binary);
+        if (!file)
+            throw ERROR_THROW(2);
 
-		table[0xA8] = R;
-		table[0xB8] = R;
-		for (size_t i = 0xC0; i <= 0xFF; i++)
-			table[i] = R;
-	}
+        std::string text;
+        char buffer[4096];
+        while (file)
+        {
+            file.read(buffer, sizeof(buffer));
+            text.append(buffer, file.gcount());
+        }
 
-	static std::string ReadFile(const wchar_t* path)
-	{
-		FILE* raw_file = nullptr;
+        if (file.bad() || !file.eof())
+            throw ERROR_THROW(8);
 
-		if (_wfopen_s(&raw_file, path, L"rb") != 0 || raw_file == nullptr)
-			throw ERROR_THROW(2);
+        return text;
+    }
 
-		// Файл автоматически закроется и при return, и при исключении.
-		std::unique_ptr<FILE, decltype(&std::fclose)> file(
-			raw_file,
-			&std::fclose
-		);
+    static void AddError(IN& in, int col)
+    {
+        if (in.errors.size() < IN_MAX_ERRORS)
+            in.errors.push_back(ERROR_THROW_IN(100, in.lines, col));
+    }
 
-		std::string text;
-		char buff[4096];
+    IN GetIn(const wchar_t* path)
+    {
+        IN in;
+        in.original_text = ReadFile(path);
+        in.text.reserve(in.original_text.size());
+        const std::string& raw = in.original_text;
 
-		while (true)
-		{
-			const size_t bytes_read = std::fread(
-				buff,
-				1,
-				sizeof(buff),
-				file.get()
-			);
+        CharClass table[256]{};
+        FillTable(table);
 
-			if (bytes_read > 0)
-				text.append(buff, bytes_read);
+        State state = Normal;
+        int col = 0;
+        for (std::size_t i = 0; i < raw.size(); ++i)
+        {
+            const unsigned char ch = static_cast<unsigned char>(raw[i]);
+            if (ch == '\r')
+                continue;
 
-			if (bytes_read < sizeof(buff))
-			{
-				if (std::ferror(file.get()))
-					throw ERROR_THROW(8);
+            if (ch == '\n')
+            {
+                in.text += '\n';
+                ++in.lines;
+                col = 0;
+                state = Normal;
+                continue;
+            }
 
-				break;
-			}
-		}
+            ++col;
+            if (state == Comment)
+            {
+                if (table[ch] == Forbidden)
+                    AddError(in, col);
+                continue;
+            }
 
-		return text;
-	}
+            if (state == Normal && ch == '-' && i + 1 < raw.size() && raw[i + 1] == '-')
+            {
+                state = Comment;
+                continue;
+            }
 
-	static void AddError(IN& in, int line, int col)
-	{
-		if (in.errors.size() < IN_MAX_ERRORS)
-			in.errors.push_back(ERROR_THROW_IN(100, line, col));
-	}
+            const bool allowed = state == String ? ch >= ' ' && ch <= '~' : table[ch] == Code;
+            if (!allowed)
+            {
+                AddError(in, col);
+                continue;
+            }
 
-	IN GetIn(const wchar_t* path)
-	{
-		FillTable();
-		std::string raw = ReadFile(path);
+            in.text += raw[i];
+            if (ch == '\'')
+                state = state == String ? Normal : String;
+        }
 
-		IN in;
-		in.original_text = raw;
-		State state = ST_NORMAL;
-		int line = 1;
-		int col = 0;
-
-		for (size_t i = 0; i < raw.size(); i++)
-		{
-			unsigned char ch = (unsigned char)raw[i];
-
-			if (ch == 0x0D)             // CR
-				continue;
-
-			if (ch == 0x0A)             // LF
-			{
-				in.text += '\n';
-				line++;
-				col = 0;
-				state = ST_NORMAL;      // строка и комментарий не переходят на новую строку
-				continue;
-			}
-
-			col++;
-
-			switch (state)
-			{
-			case ST_NORMAL:
-				if (ch == '-' && i + 1 < raw.size() && raw[i + 1] == '-')
-					state = ST_COMMENT;
-				else if (table[ch] == T)
-				{
-					in.text += (char)ch;
-					if (ch == '\'')
-						state = ST_STRING;
-				}
-				else
-					AddError(in, line, col);
-				break;
-
-			case ST_STRING:
-				if (ch >= 0x20 && ch <= 0x7E)
-				{
-					in.text += (char)ch;
-					if (ch == '\'')
-						state = ST_NORMAL;
-				}
-				else
-					AddError(in, line, col);
-				break;
-
-			case ST_COMMENT:
-				if (table[ch] == F)
-					AddError(in, line, col);
-				break;
-			}
-		}
-
-		in.lines = line;
-		return in;
-	}
+        return in;
+    }
 }

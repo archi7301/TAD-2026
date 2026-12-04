@@ -3,16 +3,13 @@
 
 namespace Error
 {
-	// Таблица ошибок: коды и сообщения.
-	// Диапазоны кодов: 0-99 общие и параметры, 100-199 лексика,
-	// 200-299 синтаксис, 300-399 семантика, 400-499 выполнение байт-кода.
 	static const Entry errors[] =
 	{
 		ERROR_ENTRY(0, "Недопустимый код ошибки!"),
 		ERROR_ENTRY(1, "Не указан обязательный параметр -in!"),
 		ERROR_ENTRY(2, "Невозможно открыть входной файл!"),
 		ERROR_ENTRY(3, "Невозможно создать или записать файл протокола!"),
-		ERROR_ENTRY(4, "Невозможно создать выходной файл!"),   // файл байт-кода
+		ERROR_ENTRY(4, "Невозможно создать выходной файл!"),
 		ERROR_ENTRY(5, "Неизвестный параметр командной строки!"),
 		ERROR_ENTRY(6, "Превышена длина параметра командной строки!"),
 		ERROR_ENTRY(7, "Входной файл, выходной файл и протокол должны быть разными!"),
@@ -59,30 +56,28 @@ namespace Error
 		ERROR_ENTRY(403, "Недопустимый адрес перехода или вызова!")
 	};
 
-	static const int ERRORS_COUNT = sizeof(errors) / sizeof(errors[0]);
-
 	Entry geterror(int id)
 	{
-		for (int i = 0; i < ERRORS_COUNT; i++)
-			if (errors[i].id == id)
-				return errors[i];
-		return errors[0];   // «Недопустимый код ошибки!»
+		for (const Entry& error : errors)
+			if (error.id == id)
+				return error;
+
+		return errors[0];
 	}
 
 	Entry geterrorin(int id, int line, int col)
 	{
-		Entry err = geterror(id);
-		err.inext.line = line;
-		err.inext.col = col;
-		return err;
+		Entry error = geterror(id);
+		error.inext = { line, col };
+		return error;
 	}
 
 	std::string ToString(const Entry& e)
 	{
 		std::string result = "Ошибка " + std::to_string(e.id) + ": " + e.message;
 		if (e.inext.line != -1 && e.inext.col != -1)
-			result += ", строка " + std::to_string(e.inext.line)
-			+ ", позиция " + std::to_string(e.inext.col);
+			result += ", строка " + std::to_string(e.inext.line) + ", позиция " + std::to_string(e.inext.col);
+
 		return result;
 	}
 }

@@ -1,327 +1,279 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "stdadx.h"
 #include "Log.h"
 #include "Error.h"
 
 namespace Log
 {
-    // Переводит широкую строку в UTF-8. Нужна только для вывода путей в текст
-    // протокола; при ошибке возвращает пустую строку.
-    static std::string wstr_to_utf8(const wchar_t* str)
-    {
-        if (str == nullptr || str[0] == L'\0')
-            return std::string();
+	static std::string SourceToUtf8(const std::string& text)
+	{
+		// Таблица для байтов Windows-1251 от 0x80 до 0xBF.
+		static const unsigned short codes[] = {
+			0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+			0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+			0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+			0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+			0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+			0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+			0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+			0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457
+		};
 
-        int size = WideCharToMultiByte(CP_UTF8, 0, str, -1, nullptr, 0, nullptr, nullptr);
-        if (size <= 1)
-            return std::string();
+		std::string result;
+		result.reserve(text.size());
 
-        std::string result(size - 1, '\0');
-        WideCharToMultiByte(CP_UTF8, 0, str, -1, &result[0], size, nullptr, nullptr);
-        return result;
-    }
+		for (unsigned char ch : text)
+		{
+			if (ch < 0x80)
+			{
+				result += static_cast<char>(ch);
+				continue;
+			}
 
-    static std::string source_to_utf8(const std::string& text)
-    {
-        if (text.empty())
-            return {};
+			const unsigned int code = ch >= 0xC0 ? 0x0410 + ch - 0xC0 : codes[ch - 0x80];
+			if (code >= 0x800)
+			{
+				result += static_cast<char>(0xE0 | (code >> 12));
+				result += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+			}
+			else
+				result += static_cast<char>(0xC0 | (code >> 6));
 
-        const int source_size = static_cast<int>(text.size());
+			result += static_cast<char>(0x80 | (code & 0x3F));
+		}
 
-        const int wide_size = MultiByteToWideChar(
-            1251,
-            0,
-            text.data(),
-            source_size,
-            nullptr,
-            0
-        );
+		return result;
+	}
 
-        if (wide_size == 0)
-            throw ERROR_THROW(3);
+	static std::string CurrentTime()
+	{
+		const std::time_t now = std::time(nullptr);
 
-        std::wstring wide(wide_size, L'\0');
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+		const std::tm* time = std::localtime(&now);
 
-        if (MultiByteToWideChar(
-            1251,
-            0,
-            text.data(),
-            source_size,
-            wide.data(),
-            wide_size) == 0)
-        {
-            throw ERROR_THROW(3);
-        }
+		char text[32];
+		if (!time || std::strftime(text, sizeof(text), "%d.%m.%Y %H:%M:%S", time) == 0)
+			return "неизвестно";
 
-        const int utf8_size = WideCharToMultiByte(
-            CP_UTF8,
-            0,
-            wide.data(),
-            wide_size,
-            nullptr,
-            0,
-            nullptr,
-            nullptr
-        );
+		return text;
+	}
 
-        if (utf8_size == 0)
-            throw ERROR_THROW(3);
+	static void WritePath(std::ofstream& file, const char* label, const wchar_t* path)
+	{
+		const auto utf8 = std::filesystem::path(path).u8string();
+		file << label << reinterpret_cast<const char*>(utf8.c_str()) << '\n';
+	}
 
-        std::string result(utf8_size, '\0');
+	static void WriteSeparator(std::ofstream& file)
+	{
+		if (!file.is_open())
+			return;
+		file << std::string(LOG_LINE_WIDTH, '-') << "\n";
+	}
 
-        if (WideCharToMultiByte(
-            CP_UTF8,
-            0,
-            wide.data(),
-            wide_size,
-            result.data(),
-            utf8_size,
-            nullptr,
-            nullptr) == 0)
-        {
-            throw ERROR_THROW(3);
-        }
+	LOG Open(const wchar_t* path)
+	{
+		LOG log;
+		log.file.open(std::filesystem::path(path));
+		if (!log.file.is_open())
+			throw ERROR_THROW(3);
+		return log;
+	}
 
-        return result;
-    }
+	void Close(LOG& log)
+	{
+		if (log.file.is_open())
+			log.file.close();
+	}
 
-    // Текущее локальное время в виде «дд.мм.гггг чч:мм:сс»
-    static std::string CurrentTime()
-    {
-        std::time_t now = std::time(nullptr);
-        std::tm info;
-        if (localtime_s(&info, &now) != 0)
-            return "неизвестно";
+	void WriteLine(LOG& log, const char* text)
+	{
+		if (!log.file.is_open())
+			return;
+		log.file << text << "\n";
+	}
 
-        char buff[32];
-        if (std::strftime(buff, sizeof(buff), "%d.%m.%Y %H:%M:%S", &info) == 0)
-            return "неизвестно";
-        return buff;
-    }
+	void Flush(LOG& log)
+	{
+		if (!log.file.is_open())
+			return;
 
-    // Линия-разделитель. При закрытом потоке ничего не делает.
-    static void WriteSeparator(std::ofstream& file)
-    {
-        if (!file.is_open())
-            return;
-        file << std::string(LOG_LINE_WIDTH, '-') << "\n";
-    }
+		log.file.flush();
+		if (!log.file)
+			throw ERROR_THROW(3);
+	}
 
-    LOG Open(const wchar_t* path)
-    {
-        LOG log;
-        log.file.open(path, std::ios::out | std::ios::trunc);
-        if (!log.file.is_open())
-            throw ERROR_THROW(3);
-        return log;
-    }
+	void WriteSection(LOG& log, const char* title)
+	{
+		WriteLine(log, title);
+		WriteSeparator(log.file);
+		WriteLine(log, "");
+	}
 
-    void Close(LOG& log)
-    {
-        if (log.file.is_open())
-            log.file.close();
-    }
+	void WriteHeader(LOG& log, const Parm::PARM& parm)
+	{
+		if (!log.file.is_open())
+			return;
 
-    void WriteLine(LOG& log, const char* text)
-    {
-        if (!log.file.is_open())
-            return;
-        log.file << text << "\n";
-    }
+		WriteLine(log, LOG_TITLE);
+		WriteLine(log, ("Дата и время запуска: " + CurrentTime()).c_str());
+		WriteLine(log, "");
+		WriteLine(log, "Параметры:");
+		WritePath(log.file, "  Входной файл:      ", parm.in);
+		WritePath(log.file, "  Выходной файл:     ", parm.out);
+		WritePath(log.file, "  Файл протокола:    ", parm.log);
+		WriteLine(log, parm.run ? "  Выполнение (-run): да" : "  Выполнение (-run): нет");
+		WriteSeparator(log.file);
+		WriteLine(log, "");
+		Flush(log);
+	}
 
-    void Flush(LOG& log)
-    {
-        if (!log.file.is_open())
-            return;
+	void WriteSource(LOG& log, const In::IN& in)
+	{
+		if (!log.file.is_open())
+			return;
 
-        log.file.flush();
+		WriteSection(log, LOG_SECT_SOURCE);
+		const std::string source = SourceToUtf8(in.original_text);
+		const int width = static_cast<int>(std::to_string(in.lines).size());
 
-        if (!log.file)
-            throw ERROR_THROW(3);
-    }
+		std::size_t start = 0;
+		for (int line = 1; ; ++line)
+		{
+			const std::size_t end = source.find('\n', start);
+			const bool last = end == std::string::npos;
+			std::size_t length = (last ? source.size() : end) - start;
+			if (length != 0 && source[start + length - 1] == '\r')
+				--length;
 
-    void WriteSection(LOG& log, const char* title)
-    {
-        WriteLine(log, title);
-        WriteSeparator(log.file);
-        WriteLine(log, "");
-    }
+			if (last && length == 0 && line > 1)
+				break;
 
-    void WriteHeader(LOG& log, const Parm::PARM& parm)
-    {
-        if (!log.file.is_open())
-            return;
+			log.file << std::setw(width) << line << " | ";
+			log.file.write(source.data() + start, static_cast<std::streamsize>(length));
+			log.file << '\n';
 
-        WriteLine(log, LOG_TITLE);
-        WriteLine(log, ("Дата и время запуска: " + CurrentTime()).c_str());
-        WriteLine(log, "");
-        WriteLine(log, "Параметры:");
-        WriteLine(log, ("  Входной файл:      " + wstr_to_utf8(parm.in)).c_str());
-        WriteLine(log, ("  Выходной файл:     " + wstr_to_utf8(parm.out)).c_str());
-        WriteLine(log, ("  Файл протокола:    " + wstr_to_utf8(parm.log)).c_str());
-        WriteLine(log, parm.run ? "  Выполнение (-run): да" : "  Выполнение (-run): нет");
-        WriteSeparator(log.file);
-        WriteLine(log, "");
-        Flush(log);
-    }
+			if (last)
+				break;
 
-    void WriteSource(LOG& log, const In::IN& in)
-    {
-        if (!log.file.is_open())
-            return;
+			start = end + 1;
+		}
 
-        WriteSection(log, LOG_SECT_SOURCE);
+		WriteLine(log, "");
+		Flush(log);
+	}
 
-        const std::string source = source_to_utf8(in.original_text);
+	void WriteLexTable(LOG& log, const LT::LexTable& table)
+	{
+		if (!log.file.is_open())
+			return;
 
-        const int width = static_cast<int>(std::to_string(in.lines).size());
+		WriteSection(log, LOG_SECT_LEXEMS);
 
-        size_t start = 0;
-        int number = 1;
+		int line = 0;
+		for (const LT::Entry& entry : table.table)
+		{
+			if (entry.sn != line)
+			{
+				if (line != 0)
+					log.file << '\n';
 
-        while (true)
-        {
-            const size_t end = source.find('\n', start);
-            const bool last = end == std::string::npos;
+				line = entry.sn;
+				if (line < 10)
+					log.file << '0';
 
-            std::string piece = source.substr(
-                start,
-                last ? std::string::npos : end - start
-            );
+				log.file << line << ' ';
+			}
 
-            // CRLF выводим как обычный перевод строки протокола.
-            if (!piece.empty() && piece.back() == '\r')
-                piece.pop_back();
+			log.file << entry.lexema;
+			if (entry.idxTI != LT::LT_TI_NULLIDX)
+				log.file << '[' << entry.idxTI << ']';
+		}
 
-            if (last && piece.empty() && number > 1)
-                break;
+		if (line != 0)
+			log.file << '\n';
+	}
 
-            log.file << std::setw(width)
-                << number
-                << " | "
-                << piece
-                << '\n';
+	static void WriteIdValue(std::ofstream& file, const IT::Entry& entry)
+	{
+		if (entry.id_type != IT::ID_TYPE::LITERAL)
+		{
+			file << entry.name;
+			return;
+		}
 
-            if (last)
-                break;
+		switch (entry.id_data_type)
+		{
+		case IT::ID_DATA_TYPE::STR:   file << '\'' << entry.str << '\''; break;
+		case IT::ID_DATA_TYPE::TRUTH: file << (entry.value == 1 ? "yes" : "no"); break;
+		case IT::ID_DATA_TYPE::OCTET: file << entry.value; break;
+		default:                     file << '-'; break;
+		}
+	}
 
-            start = end + 1;
-            ++number;
-        }
+	void WriteIdTable(LOG& log, const IT::IdTable& table)
+	{
+		if (!log.file.is_open())
+			return;
 
-        WriteLine(log, "");
-        Flush(log);
-    }
+		constexpr int scopeTitleWidth = 7;
+		int scopeWidth = 12;
+		for (const auto& entry : table.table)
+		{
+			int width = static_cast<int>(entry.scope.size());
+			if (width > scopeWidth)
+				scopeWidth = width;
+		}
 
-    void WriteLexTable(LOG& log, const LT::LexTable& table)
-    {
-        if (!log.file.is_open())
-            return;
+		WriteSection(log, LOG_SECT_IDS);
+		log.file << "Индекс | Вид     | Тип   | Первая лексема | Область"
+			<< std::string(scopeWidth - scopeTitleWidth, ' ') << " | Имя / значение\n";
+		auto flags = log.file.flags();
+		log.file << std::left;
 
-        WriteSection(log, LOG_SECT_LEXEMS);
+		for (size_t i = 0; i < table.table.size(); ++i)
+		{
+			const IT::Entry& entry = table.table[i];
 
-        int line = 0;
-        for (const LT::Entry& entry : table.table)
-        {
-            if (entry.sn != line)
-            {
-                if (line != 0)
-                    log.file << '\n';
+			const char* idTypeStr = "UNKNOWN";
+			switch (entry.id_type)
+			{
+			case IT::ID_TYPE::FUNC:    idTypeStr = "FUNC"; break;
+			case IT::ID_TYPE::PROC:    idTypeStr = "PROC"; break;
+			case IT::ID_TYPE::PARAM:   idTypeStr = "PARAM"; break;
+			case IT::ID_TYPE::RUNE:    idTypeStr = "RUNE"; break;
+			case IT::ID_TYPE::FLUX:    idTypeStr = "FLUX"; break;
+			case IT::ID_TYPE::LIB:     idTypeStr = "LIB"; break;
+			case IT::ID_TYPE::LITERAL: idTypeStr = "LITERAL"; break;
+			case IT::ID_TYPE::UNKNOWN: break;
+			}
 
-                line = entry.sn;
-                if (line < 10)
-                    log.file << '0';
+			const char* dataTypeStr = "NONE";
+			switch (entry.id_data_type)
+			{
+			case IT::ID_DATA_TYPE::STR:   dataTypeStr = "STR"; break;
+			case IT::ID_DATA_TYPE::TRUTH: dataTypeStr = "TRUTH"; break;
+			case IT::ID_DATA_TYPE::OCTET: dataTypeStr = "OCTET"; break;
+			case IT::ID_DATA_TYPE::NONE:  break;
+			}
 
-                log.file << line << ' ';
-            }
+			log.file << std::setw(6) << i << " | "
+				<< std::setw(7) << idTypeStr << " | "
+				<< std::setw(5) << dataTypeStr << " | "
+				<< std::setw(14) << entry.idx_first_LE << " | "
+				<< std::setw(scopeWidth) << (entry.scope.empty() ? "-" : entry.scope.c_str()) << " | ";
+			WriteIdValue(log.file, entry);
+			log.file << '\n';
+		}
 
-            log.file << entry.lexema;
-            if (entry.idxTI != LT::LT_TI_NULLIDX)
-                log.file << '[' << entry.idxTI << ']';
-        }
+		log.file.flags(flags);
+	}
 
-        if (line != 0)
-            log.file << '\n';
-    }
-
-    void WriteIdTable(LOG& log, const IT::IdTable& table)
-    {
-        if (!log.file.is_open())
-            return;
-
-        constexpr int scopeTitleWidth = 7;
-        int scopeWidth = 12;
-        for (const auto& entry : table.table)
-        {
-            const int width = static_cast<int>(entry.scope.size());
-            if (width > scopeWidth)
-                scopeWidth = width;
-        }
-
-        WriteSection(log, LOG_SECT_IDS);
-        log.file << "Индекс | Вид     | Тип   | Первая лексема | Область"
-            << std::string(scopeWidth - scopeTitleWidth, ' ') << " | Имя / значение\n";
-        const auto flags = log.file.flags();
-        log.file << std::left;
-
-        for (size_t i = 0; i < table.table.size(); ++i)
-        {
-            const IT::Entry& entry = table.table[i];
-
-            std::string nameOrValue = entry.name;
-            if (entry.id_type == IT::ID_TYPE::LITERAL)
-            {
-                switch (entry.id_data_type)
-                {
-                case IT::ID_DATA_TYPE::STR:
-                    nameOrValue = "'" + entry.str + "'";
-                    break;
-                case IT::ID_DATA_TYPE::TRUTH:
-                    nameOrValue = (entry.value == 1) ? "yes" : "no";
-                    break;
-                case IT::ID_DATA_TYPE::OCTET:
-                    nameOrValue = std::to_string(entry.value);
-                    break;
-                default:
-                    nameOrValue = "-";
-                    break;
-                }
-            }
-
-            const char* idTypeStr = "UNKNOWN";
-            switch (entry.id_type)
-            {
-            case IT::ID_TYPE::FUNC:    idTypeStr = "FUNC"; break;
-            case IT::ID_TYPE::PROC:    idTypeStr = "PROC"; break;
-            case IT::ID_TYPE::PARAM:   idTypeStr = "PARAM"; break;
-            case IT::ID_TYPE::RUNE:    idTypeStr = "RUNE"; break;
-            case IT::ID_TYPE::FLUX:    idTypeStr = "FLUX"; break;
-            case IT::ID_TYPE::LIB:     idTypeStr = "LIB"; break;
-            case IT::ID_TYPE::LITERAL: idTypeStr = "LITERAL"; break;
-            case IT::ID_TYPE::UNKNOWN: break;
-            }
-
-            const char* dataTypeStr = "NONE";
-            switch (entry.id_data_type)
-            {
-            case IT::ID_DATA_TYPE::STR:   dataTypeStr = "STR"; break;
-            case IT::ID_DATA_TYPE::TRUTH: dataTypeStr = "TRUTH"; break;
-            case IT::ID_DATA_TYPE::OCTET: dataTypeStr = "OCTET"; break;
-            case IT::ID_DATA_TYPE::NONE:  break;
-            }
-
-            log.file << std::setw(6) << i << " | "
-                << std::setw(7) << idTypeStr << " | "
-                << std::setw(5) << dataTypeStr << " | "
-                << std::setw(14) << entry.idx_first_LE << " | "
-                << std::setw(scopeWidth) << (entry.scope.empty() ? "-" : entry.scope.c_str()) << " | "
-                << nameOrValue << '\n';
-        }
-
-        log.file.flags(flags);
-    }
-
-    void WriteError(LOG& log, const Error::Entry& e)
-    {
-        WriteLine(log, Error::ToString(e).c_str());
-    }
+	void WriteError(LOG& log, const Error::Entry& e)
+	{
+		WriteLine(log, Error::ToString(e).c_str());
+	}
 }
