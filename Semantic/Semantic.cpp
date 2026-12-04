@@ -19,7 +19,6 @@ namespace Semantic
             int id;
             std::size_t decl;
             std::size_t bodyBegin;
-            std::size_t bodyEnd;
             std::vector<int> params;
         };
 
@@ -124,7 +123,7 @@ namespace Semantic
                     continue;
 
                 const auto& nameToken = tokens[i + 1];
-                Block block{ nameToken.idxTI, i, 0, 0,{} };
+                Block block{ nameToken.idxTI, i, 0, {} };
                 auto& decl = state.ids[block.id];
                 decl.id_type = spell ? Kind::FUNC : Kind::PROC;
 
@@ -165,14 +164,7 @@ namespace Semantic
                 }
 
                 decl.id_data_type = spell ? read_type(tokens[i + 2]) : Type::NONE;
-                i += spell ? 4 : 3;
-
-                block.bodyBegin = i;
-                const char end = spell ? LEX_SEMICOLON : LEX_CLOSE;
-                while (tokens[i].lexema != end)
-                    ++i;
-
-                block.bodyEnd = i;
+                block.bodyBegin = i + (spell ? 4 : 3);
                 state.blocks.push_back(std::move(block));
             }
         }
@@ -377,14 +369,18 @@ namespace Semantic
             }
         }
 
-        static Type binary_type(Analysis& state, const ScopeStack& scopes,
-            std::size_t& pos, int minPriority)
+        static Type binary_type(Analysis& state, const ScopeStack& scopes, std::size_t& pos, int minPriority)
         {
             Type left = operand_type(state, scopes, pos);
-            while (priority(state.tokens[pos].lexema) >= minPriority)
+            for (;;)
             {
-                const auto& op = state.tokens[pos++];
+                const auto& op = state.tokens[pos];
                 const int level = priority(op.lexema);
+                if (level < minPriority)
+                    break;
+
+                ++pos;
+
                 // При равном приоритете следующий оператор остаётся внешнему вызову.
                 const Type right = binary_type(state, scopes, pos, level + 1);
 
@@ -503,6 +499,17 @@ namespace Semantic
                 case LEX_FLUX:
                     analyze_decl(state, scopes, pos);
                     break;
+                case LEX_LISTEN:
+                {
+                    auto& target = state.tokens[pos + 1];
+                    const int id = resolve_value(state, scopes, target);
+
+                    if (id != IT::TI_NULLIDX && state.ids[id].id_type != Kind::FLUX)
+                        report(state, 311, target);
+
+                    pos += 3;
+                    break;
+                }
                 case LEX_CHANT:
                     ++pos;
                     if (state.tokens[pos].lexema == LEX_STR_LITERAL)
