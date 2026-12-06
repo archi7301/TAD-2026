@@ -154,12 +154,12 @@ namespace
                 return false;
 
             const auto onFalse = p.out.size();
-            p.out.push_back({PN::JUMP_FALSE});
+            p.out.push_back({ PN::JUMP_FALSE });
             if (!expression(p) || !take(p, LEX_ELSE))
                 return false;
 
             const auto onEnd = p.out.size();
-            p.out.push_back({PN::JUMP});
+            p.out.push_back({ PN::JUMP });
             // Смещение считается от позиции сразу после команды перехода.
             p.out[onFalse].pos = static_cast<int>(p.out.size() - onFalse - 1);
 
@@ -225,14 +225,17 @@ namespace
         std::vector<Entry>& out, std::ostream* log)
     {
         out.clear();
-        Parser p{lt.table, it.table, out, pos};
+        Parser p{ lt.table, it.table, out, pos };
         if (!expression(p) || peek(p.tokens, p.pos) != LEX_SEMICOLON ||
             out.size() > p.pos - pos)
             return false;
 
         std::ostringstream text;
+        text << "Исходное: ";
         print(text, lt.table.data() + pos, p.pos - pos, it);
+        text << "ОПЗ:      ";
         print(text, out.data(), out.size(), it);
+        text << '\n';
         const auto result = text.str();
         std::cout << result;
         if (log)
@@ -240,7 +243,7 @@ namespace
 
         std::copy(out.begin(), out.end(), lt.table.begin() + pos);
         std::fill(lt.table.begin() + pos + out.size(), lt.table.begin() + p.pos,
-            Entry{PN::FILL});
+            Entry{ PN::FILL });
         pos = p.pos;
         return true;
     }
