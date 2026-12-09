@@ -16,7 +16,7 @@ spell bits(a: octet, b: octet) -> octet =
 
 ritual show(label: octet) =
 open
-    chant 'value:';
+    chant 'Square:';
     chant label;
 close
 
@@ -27,23 +27,89 @@ open
     rune h: octet <- hour();
     rune m: octet <- minute();
     flux i: octet <- 0;
-    chant 'date and time:';
+    flux x: octet <- 0;
+
+    chant '========== TAD-2026 ==========';
+
+    chant '--- DATE AND TIME ---';
+
+    chant 'Day:';
     chant d;
+
+    chant 'Month:';
     chant mo;
+
+    chant 'Hour:';
     chant h;
+
+    chant 'Minute:';
     chant m;
+
+    chant '--- COMPARISONS ---';
+
+    chant 'm < 30:';
     chant m < 30;
+
+    chant 'is_even(h):';
     chant is_even(h);
+
+    chant '--- FUNCTION COMPOSITION ---';
+
+    chant 'h ~> double ~> clamp:';
     chant h ~> double ~> clamp;
+
+    chant 'h ~> add(m):';
     chant h ~> add(m);
+
+    chant '--- BITWISE OPERATIONS ---';
+
+    chant 'bits(12, 10):';
     chant bits(12, 10);
+
+    chant '--- OCTET OVERFLOW ---';
+
+    chant '5 - 10:';
     chant 5 - 10;
+
+    chant '--- CONDITIONAL EXPRESSION ---';
+
+    chant 'when i == 0 then yes else no:';
     chant when i == 0 then yes else no;
+
+    chant '--- LOOP ---';
+
     cycle
         rune sq: octet <- i * i;
+
+        chant 'Iteration:';
+        chant i;
+
         show(sq);
+
         i <- i + 1;
     until i == 3;
+
+    chant '--- INPUT AND OUTPUT ---';
+
+    chant 'Enter a number (0-255):';
+    listen x;
+
+    chant 'Entered number:';
+    chant x;
+
+    chant 'Double:';
+    chant double(x);
+
+    chant 'Is even:';
+    chant is_even(x);
+
+    chant '--- TRUTH VALUES ---';
+
+    chant 'yes:';
     chant yes;
+
+    chant '5 != 5:';
     chant 5 != 5;
+
+    chant '========== END ==========';
 close
