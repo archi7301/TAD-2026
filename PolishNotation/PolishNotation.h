@@ -5,7 +5,7 @@
 
 #include <iosfwd>
 
-bool PolishNotation(int lexPos, LT::LexTable& lexTable, IT::IdTable& idTable);
+bool PolishNotation(int pos, LT::LexTable& lt, IT::IdTable& it);
 
 namespace PN
 {
@@ -15,5 +15,6 @@ namespace PN
     constexpr char JUMP = ']';
 
     // Возвращает -1 при успехе или индекс начала ошибочного выражения.
-    int Transform(LT::LexTable& lexTable, IT::IdTable& idTable, std::ostream* log = nullptr);
+    int Transform(LT::LexTable& lt, IT::IdTable& it, std::ostream* log = nullptr, bool show = true);
+    void WriteTable(std::ostream& out, const LT::LexTable& lt);
 }

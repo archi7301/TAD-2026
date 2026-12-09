@@ -1,11 +1,10 @@
 #include "../Common/stdadx.h"
 #include "Semantic.h"
 
-#include <array>
-#include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace Semantic
 {
@@ -17,255 +16,293 @@ namespace Semantic
         struct Block
         {
             int id;
-            std::size_t decl;
-            std::size_t bodyBegin;
-            std::vector<int> params;
+            std::size_t decl, body, argc;
         };
 
-        struct LibEntry
+        struct Lib
         {
             const char* name;
             int id = IT::TI_NULLIDX;
         };
 
-        struct Scope
+        struct State
         {
-            std::string name;
-            std::vector<int> ids;
+            LT::LexTable& lt;
+            IT::IdTable& it;
+            Result res{};
+            std::size_t cap = 0;
+            Block* blocks = nullptr;
+            int* names = nullptr;
+            std::size_t blocks_n = 0, names_n = 0;
+            Lib lib[4]{ { "day" },{ "month" },{ "hour" },{ "minute" } };
         };
 
-        using ScopeStack = std::vector<Scope>;
+        enum Call { ExprCall, StmtCall, PipeCall };
 
-        struct Analysis
+        void AddErr(State& s, const Error::Entry& err)
         {
-            std::vector<LT::Entry>& tokens;
-            std::vector<IT::Entry>& ids;
-            std::vector<Error::Entry> errors;
-            std::vector<Block> blocks;
-            std::array<LibEntry, 4> library{ { { "day" },{ "month" },{ "hour" },{ "minute" } } };
-        };
-
-        enum class CallContext { Expression, Statement, Pipeline };
-
-        static void report(Analysis& state, int code, const LT::Entry& token)
-        {
-            state.errors.push_back(Error::geterrorin(code, token.sn, token.pos));
-        }
-
-        static Type read_type(const LT::Entry& token)
-        {
-            return token.attr == LT::ATTR_OCTET ? Type::OCTET : Type::TRUTH;
-        }
-
-        static const LibEntry* find_lib(const Analysis& state, const std::string& name)
-        {
-            for (const auto& entry : state.library)
+            if (s.res.count == s.cap)
             {
-                if (name == entry.name)
-                    return &entry;
+                const std::size_t max = (std::numeric_limits<std::size_t>::max)() / sizeof(Error::Entry);
+                if (s.cap == max)
+                    throw std::length_error("Semantic errors");
+
+                std::size_t cap = 8;
+                if (s.cap > max / 2)
+                    cap = max;
+                else if (s.cap != 0)
+                    cap = s.cap * 2;
+
+                Error::Entry* buf = new Error::Entry[cap];
+                for (std::size_t i = 0; i < s.res.count; ++i)
+                    buf[i] = s.res.errors[i];
+
+                delete[] s.res.errors;
+                s.res.errors = buf;
+                s.cap = cap;
             }
+
+            s.res.errors[s.res.count++] = err;
+        }
+
+        void Report(State& s, int code, const LT::Entry& tok)
+        {
+            AddErr(s, Error::geterrorin(code, tok.sn, tok.pos));
+        }
+
+        int Param(const State& s, const Block& block, std::size_t i)
+        {
+            // В заголовке за именем параметра идут двоеточие, тип и запятая.
+            return s.lt.table[block.decl + 3 + 4 * i].idxTI;
+        }
+
+        Type ReadType(const LT::Entry& tok)
+        {
+            return tok.attr == LT::ATTR_OCTET ? Type::OCTET : Type::TRUTH;
+        }
+
+        const Lib* FindLib(const State& s, const std::string& name)
+        {
+            for (const Lib& item : s.lib)
+                if (name == item.name)
+                    return &item;
+
             return nullptr;
         }
 
-        static const Block* find_block(const Analysis& state, const std::string& name)
+        const Block* FindBlock(const State& s, const std::string& name)
         {
-            for (const auto& block : state.blocks)
-            {
-                if (state.ids[block.id].name == name)
-                    return &block;
-            }
+            for (std::size_t i = 0; i < s.blocks_n; ++i)
+                if (s.it.table[s.blocks[i].id].name == name)
+                    return &s.blocks[i];
+
             return nullptr;
         }
 
-        static int find_visible_value(const Analysis& state, const ScopeStack& scopes,
-            const std::string& name)
+        int FindName(const State& s, const std::string& name)
         {
-            for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+            for (std::size_t i = 0; i < s.names_n; ++i)
             {
-                for (int id : scope->ids)
-                {
-                    if (state.ids[id].name == name)
-                        return id;
-                }
+                const int id = s.names[i];
+                if (s.it.table[id].name == name)
+                    return id;
             }
+
             return IT::TI_NULLIDX;
         }
 
-        static void register_library(Analysis& state)
+        void LoadLib(State& s)
         {
-            if (state.tokens.empty() || state.tokens.front().lexema != LEX_SUMMON)
+            if (s.lt.size == 0 || s.lt.table[0].lexema != LEX_SUMMON)
                 return;
 
-            for (auto& builtin : state.library)
+            for (auto& builtin : s.lib)
             {
                 IT::Entry entry{};
                 entry.name = builtin.name;
                 entry.id_type = Kind::LIB;
                 entry.id_data_type = Type::OCTET;
-                builtin.id = static_cast<int>(state.ids.size());
-                state.ids.push_back(std::move(entry));
+                builtin.id = static_cast<int>(s.it.size);
+                IT::Add(s.it, std::move(entry));
             }
         }
 
-        static bool is_entry_point(const Analysis& state, const Block& block)
+        bool IsMain(const State& s, const Block& block)
         {
-            const auto& id = state.ids[block.id];
-            return id.name == "main" && id.id_type == Kind::PROC && block.params.empty();
+            const auto& id = s.it.table[block.id];
+            return id.name == "main" && id.id_type == Kind::PROC && block.argc == 0;
         }
 
-        static void collect_blocks(Analysis& state)
+        void ReadBlocks(State& s)
         {
-            auto& tokens = state.tokens;
-            for (std::size_t i = 0; i < tokens.size(); ++i)
+            auto* lt = s.lt.table;
+            for (std::size_t i = 0; i < s.lt.size; ++i)
             {
-                const bool spell = tokens[i].lexema == LEX_SPELL;
-                if (!spell && tokens[i].lexema != LEX_RITUAL)
+                const bool spell = lt[i].lexema == LEX_SPELL;
+                if (!spell && lt[i].lexema != LEX_RITUAL)
                     continue;
 
-                const auto& nameToken = tokens[i + 1];
-                Block block{ nameToken.idxTI, i, 0, {} };
-                auto& decl = state.ids[block.id];
+                const auto& name = lt[i + 1];
+                Block block{ name.idxTI, i, 0, 0 };
+                auto& decl = s.it.table[block.id];
                 decl.id_type = spell ? Kind::FUNC : Kind::PROC;
 
                 i += 3;
-                while (tokens[i].lexema != LEX_RIGHTHESIS)
+                while (lt[i].lexema != LEX_RIGHTHESIS)
                 {
-                    const auto& paramToken = tokens[i];
-                    auto& param = state.ids[paramToken.idxTI];
-                    bool duplicate = param.name == decl.name || find_block(state, param.name);
-                    for (int id : block.params)
+                    const auto& param_tok = lt[i];
+                    auto& param = s.it.table[param_tok.idxTI];
+                    bool duplicate = param.name == decl.name || FindBlock(s, param.name);
+                    for (std::size_t j = 0; j < block.argc; ++j)
                     {
-                        if (state.ids[id].name == param.name)
+                        if (s.it.table[Param(s, block, j)].name == param.name)
                             duplicate = true;
                     }
 
-                    if (find_lib(state, param.name))
-                        report(state, 306, paramToken);
+                    if (FindLib(s, param.name))
+                        Report(s, 306, param_tok);
                     else if (duplicate)
-                        report(state, 302, paramToken);
+                        Report(s, 302, param_tok);
 
                     param.id_type = Kind::PARAM;
-                    param.id_data_type = read_type(tokens[i + 2]);
+                    param.id_data_type = ReadType(lt[i + 2]);
                     param.scope = decl.name;
-                    block.params.push_back(paramToken.idxTI);
+                    ++block.argc;
 
                     i += 3;
-                    if (tokens[i].lexema == LEX_COMMA)
+                    if (lt[i].lexema == LEX_COMMA)
                         ++i;
                 }
 
-                if (find_lib(state, decl.name))
-                    report(state, 306, nameToken);
-                else if (const auto* previous = find_block(state, decl.name))
+                if (FindLib(s, decl.name))
+                    Report(s, 306, name);
+                else if (const auto* previous = FindBlock(s, decl.name))
                 {
                     // Повторную корректную точку входа проверяем отдельно.
-                    if (!is_entry_point(state, block) || !is_entry_point(state, *previous))
-                        report(state, 302, nameToken);
+                    if (!IsMain(s, block) || !IsMain(s, *previous))
+                        Report(s, 302, name);
                 }
 
-                decl.id_data_type = spell ? read_type(tokens[i + 2]) : Type::NONE;
-                block.bodyBegin = i + (spell ? 4 : 3);
-                state.blocks.push_back(std::move(block));
+                decl.id_data_type = spell ? ReadType(lt[i + 2]) : Type::NONE;
+                block.body = i + (spell ? 4 : 3);
+                s.blocks[s.blocks_n++] = block;
             }
         }
 
-        static void check_entry_point(Analysis& state)
+        void CheckMain(State& s)
         {
             bool found = false;
-            for (const auto& block : state.blocks)
+            for (std::size_t i = 0; i < s.blocks_n; ++i)
             {
-                if (!is_entry_point(state, block))
+                const Block& block = s.blocks[i];
+                if (!IsMain(s, block))
                     continue;
 
                 if (found)
-                    report(state, 301, state.tokens[block.decl + 1]);
+                    Report(s, 301, s.lt.table[block.decl + 1]);
                 found = true;
             }
 
             if (!found)
-                state.errors.push_back(Error::geterror(300));
+                AddErr(s, Error::geterror(300));
         }
 
-        // Разрешение имён и проверка вызовов.
-
-        static int resolve_value(Analysis& state, const ScopeStack& scopes, LT::Entry& token)
+        int Bind(State& s, LT::Entry& tok)
         {
-            const int id = find_visible_value(state, scopes, state.ids[token.idxTI].name);
+            const int id = FindName(s, s.it.table[tok.idxTI].name);
             if (id == IT::TI_NULLIDX)
-                report(state, 303, token);
+                Report(s, 303, tok);
             else
-                token.idxTI = id;
+                tok.idxTI = id;
             return id;
         }
 
-        static int resolve_call(Analysis& state, const ScopeStack& scopes,
-            LT::Entry& token, std::size_t pos, CallContext context)
+        int BindCall(State& s, LT::Entry& tok, std::size_t pos, Call context, const Block*& target)
         {
-            const auto& name = state.ids[token.idxTI].name;
-            const bool statement = context == CallContext::Statement;
-            const bool pipeline = context == CallContext::Pipeline;
+            const auto& name = s.it.table[tok.idxTI].name;
+            const bool statement = context == StmtCall;
+            const bool pipeline = context == PipeCall;
 
-            if (find_visible_value(state, scopes, name) != IT::TI_NULLIDX)
+            if (FindName(s, name) != IT::TI_NULLIDX)
             {
-                report(state, statement ? 205 : pipeline ? 316 : 204, token);
+                int err = 204;
+                if (statement)
+                    err = 205;
+                else if (pipeline)
+                    err = 316;
+                Report(s, err, tok);
                 return IT::TI_NULLIDX;
             }
 
-            if (const auto* builtin = find_lib(state, name))
+            if (const auto* builtin = FindLib(s, name))
             {
                 if (builtin->id == IT::TI_NULLIDX)
-                    report(state, 305, token);
+                    Report(s, 305, tok);
                 else if (statement)
-                    report(state, 205, token);
+                    Report(s, 205, tok);
                 else
-                    return token.idxTI = builtin->id;
+                    return tok.idxTI = builtin->id;
                 return IT::TI_NULLIDX;
             }
 
-            const auto* target = find_block(state, name);
+            target = FindBlock(s, name);
             if (!target)
             {
-                report(state, 303, token);
+                Report(s, 303, tok);
                 return IT::TI_NULLIDX;
             }
 
-            const bool procedure = state.ids[target->id].id_type == Kind::PROC;
+            const bool procedure = s.it.table[target->id].id_type == Kind::PROC;
             if (procedure && name == "main")
-                report(state, 317, token);
+                Report(s, 317, tok);
             else if (target->decl > pos)
-                report(state, 304, token);
+                Report(s, 304, tok);
             else if (procedure && !statement)
-                report(state, 314, token);
+                Report(s, 314, tok);
             else if (!procedure && statement)
-                report(state, 205, token);
+                Report(s, 205, tok);
             else
-                return token.idxTI = target->id;
+                return tok.idxTI = target->id;
 
             return IT::TI_NULLIDX;
         }
 
-        static Type expression_type(Analysis& state, const ScopeStack& scopes,
-            std::size_t& pos);
+        Type Expr(State& s, std::size_t& pos);
 
-        static Type call_type(Analysis& state, const ScopeStack& scopes, std::size_t& pos,
-            CallContext context, Type input = Type::NONE)
+        Type CallType(State& s, std::size_t& pos,
+            Call context, Type input = Type::NONE)
         {
-            const std::size_t namePos = pos++;
-            auto& token = state.tokens[namePos];
-            const int id = resolve_call(state, scopes, token, namePos, context);
+            const std::size_t name_pos = pos++;
+            auto& tok = s.lt.table[name_pos];
+            const Block* block = nullptr;
+            const int id = BindCall(s, tok, name_pos, context, block);
+            const bool pipeline = context == PipeCall;
+            const std::size_t expected = block ? block->argc : 0;
+            std::size_t count = 0;
+            int err = 0;
+            bool valid = true;
 
-            const bool pipeline = context == CallContext::Pipeline;
-            std::vector<Type> args;
+            auto arg = [&](Type type)
+                {
+                    if (type == Type::NONE)
+                        valid = false;
+                    else if (count < expected && err == 0 &&
+                        type != s.it.table[Param(s, *block, count)].id_data_type)
+                        err = pipeline && count == 0 ? 316 : 309;
+
+                    ++count;
+                };
+
             if (pipeline)
-                args.push_back(input);
+                arg(input);
 
-            if (state.tokens[pos].lexema == LEX_LEFTHESIS)
+            if (s.lt.table[pos].lexema == LEX_LEFTHESIS)
             {
                 ++pos;
-                while (state.tokens[pos].lexema != LEX_RIGHTHESIS)
+                while (s.lt.table[pos].lexema != LEX_RIGHTHESIS)
                 {
-                    args.push_back(expression_type(state, scopes, pos));
-                    if (state.tokens[pos].lexema != LEX_COMMA)
+                    arg(Expr(s, pos));
+                    if (s.lt.table[pos].lexema != LEX_COMMA)
                         break;
                     ++pos;
                 }
@@ -275,84 +312,68 @@ namespace Semantic
             if (id == IT::TI_NULLIDX)
                 return Type::NONE;
 
-            const auto& callee = state.ids[id];
-            const Block* block = callee.id_type == Kind::LIB ? nullptr : find_block(state, callee.name);
-            const std::size_t expected = block ? block->params.size() : 0;
-            if (args.size() != expected)
-            {
-                report(state, pipeline ? 316 : 309, token);
-                return Type::NONE;
-            }
+            // Ошибку вызова выдаём после ошибок внутри аргументов.
+            if (count != expected)
+                err = pipeline ? 316 : 309;
 
-            bool valid = true;
-            for (std::size_t i = 0; i < args.size(); ++i)
-            {
-                if (args[i] == Type::NONE)
-                {
-                    valid = false;
-                    continue;
-                }
+            if (err != 0)
+                Report(s, err, tok);
+            else if (valid)
+                return s.it.table[id].id_data_type;
 
-                if (args[i] != state.ids[block->params[i]].id_data_type)
-                {
-                    report(state, pipeline && i == 0 ? 316 : 309, token);
-                    return Type::NONE;
-                }
-            }
-
-            return valid ? callee.id_data_type : Type::NONE;
+            return Type::NONE;
         }
 
         // Типы выражений. NONE подавляет ошибки, вызванные предыдущей диагностикой.
 
-        static Type operand_type(Analysis& state, const ScopeStack& scopes, std::size_t& pos)
+        Type Atom(State& s, std::size_t& pos)
         {
-            auto& token = state.tokens[pos];
-            switch (token.lexema)
+            auto& tok = s.lt.table[pos];
+            switch (tok.lexema)
             {
             case LEX_FLIP:
             {
                 ++pos;
-                const Type operand = operand_type(state, scopes, pos);
+                const Type operand = Atom(s, pos);
                 if (operand == Type::TRUTH)
-                    report(state, 307, token);
+                    Report(s, 307, tok);
                 return operand == Type::OCTET ? Type::OCTET : Type::NONE;
             }
             case LEX_LEFTHESIS:
             {
                 ++pos;
-                const Type type = expression_type(state, scopes, pos);
+                const Type type = Expr(s, pos);
                 ++pos;
                 return type;
             }
             case LEX_ID:
             {
-                if (state.tokens[pos + 1].lexema == LEX_LEFTHESIS)
-                    return call_type(state, scopes, pos, CallContext::Expression);
+                if (s.lt.table[pos + 1].lexema == LEX_LEFTHESIS)
+                    return CallType(s, pos, ExprCall);
 
                 ++pos;
-                const int id = resolve_value(state, scopes, token);
-                return id == IT::TI_NULLIDX ? Type::NONE : state.ids[id].id_data_type;
+                const int id = Bind(s, tok);
+                return id == IT::TI_NULLIDX ? Type::NONE : s.it.table[id].id_data_type;
             }
             case LEX_INT_LITERAL:
             {
                 ++pos;
-                const auto& id = state.ids[token.idxTI];
+                const auto& id = s.it.table[tok.idxTI];
                 if (id.id_data_type == Type::OCTET && id.value > 255)
                 {
-                    report(state, 315, token);
+                    Report(s, 315, tok);
                     return Type::NONE;
                 }
                 return id.id_data_type;
             }
             default:
-                report(state, 204, token);
+                Report(s, 204, tok);
                 ++pos;
                 return Type::NONE;
             }
         }
 
-        static int priority(char op)
+        int Prec(char op)
         {
             switch (op)
             {
@@ -369,20 +390,20 @@ namespace Semantic
             }
         }
 
-        static Type binary_type(Analysis& state, const ScopeStack& scopes, std::size_t& pos, int minPriority)
+        Type Binary(State& s, std::size_t& pos, int min_prec)
         {
-            Type left = operand_type(state, scopes, pos);
+            Type left = Atom(s, pos);
             for (;;)
             {
-                const auto& op = state.tokens[pos];
-                const int level = priority(op.lexema);
-                if (level < minPriority)
+                const auto& op = s.lt.table[pos];
+                const int level = Prec(op.lexema);
+                if (level < min_prec)
                     break;
 
                 ++pos;
 
                 // При равном приоритете следующий оператор остаётся внешнему вызову.
-                const Type right = binary_type(state, scopes, pos, level + 1);
+                const Type right = Binary(s, pos, level + 1);
 
                 if (left == Type::NONE || right == Type::NONE)
                 {
@@ -395,7 +416,7 @@ namespace Semantic
                     : left == Type::OCTET && right == Type::OCTET;
                 if (!valid)
                 {
-                    report(state, 307, op);
+                    Report(s, 307, op);
                     left = Type::NONE;
                 }
                 else
@@ -404,139 +425,138 @@ namespace Semantic
             return left;
         }
 
-        static void check_type(Analysis& state, Type actual, Type expected,
+        void CheckType(State& s, Type actual, Type expected,
             int code, std::size_t pos)
         {
             if (actual != Type::NONE && actual != expected)
-                report(state, code, state.tokens[pos]);
+                Report(s, code, s.lt.table[pos]);
         }
 
-        static Type expression_type(Analysis& state, const ScopeStack& scopes, std::size_t& pos)
+        Type Expr(State& s, std::size_t& pos)
         {
-            if (state.tokens[pos].lexema == LEX_WHEN)
+            if (s.lt.table[pos].lexema == LEX_WHEN)
             {
                 const std::size_t when = pos++;
-                const Type condition = expression_type(state, scopes, pos);
-                check_type(state, condition, Type::TRUTH, 312, when);
+                const Type condition = Expr(s, pos);
+                CheckType(s, condition, Type::TRUTH, 312, when);
 
                 ++pos; // then
-                const Type first = expression_type(state, scopes, pos);
+                const Type first = Expr(s, pos);
                 const std::size_t otherwise = pos++;
-                const Type second = expression_type(state, scopes, pos);
+                const Type second = Expr(s, pos);
 
                 if (first != Type::NONE)
-                    check_type(state, second, first, 313, otherwise);
+                    CheckType(s, second, first, 313, otherwise);
                 return condition == Type::TRUTH && first == second ? first : Type::NONE;
             }
 
-            Type type = binary_type(state, scopes, pos, 1);
-            while (state.tokens[pos].lexema == LEX_TILDE_ARROW)
+            Type type = Binary(s, pos, 1);
+            while (s.lt.table[pos].lexema == LEX_TILDE_ARROW)
             {
                 ++pos;
-                type = call_type(state, scopes, pos, CallContext::Pipeline, type);
+                type = CallType(s, pos, PipeCall, type);
             }
             return type;
         }
 
-        // Инструкции, области видимости и проверки типа в местах использования.
-
-        static void analyze_decl(Analysis& state, ScopeStack& scopes, std::size_t& pos)
+        void Decl(State& s, const std::string& scope, std::size_t& pos)
         {
-            const std::size_t namePos = pos + 1;
-            const auto& nameToken = state.tokens[namePos];
-            auto& id = state.ids[nameToken.idxTI];
-            const Kind kind = state.tokens[pos].lexema == LEX_RUNE ? Kind::RUNE : Kind::FLUX;
-            const Type expected = read_type(state.tokens[pos + 3]);
+            const std::size_t name_pos = pos + 1;
+            const auto& name = s.lt.table[name_pos];
+            auto& id = s.it.table[name.idxTI];
+            const Kind kind = s.lt.table[pos].lexema == LEX_RUNE ? Kind::RUNE : Kind::FLUX;
+            const Type expected = ReadType(s.lt.table[pos + 3]);
 
-            const auto* block = find_block(state, id.name);
+            const auto* block = FindBlock(s, id.name);
             int error = 0;
-            if (find_lib(state, id.name))
+            if (FindLib(s, id.name))
                 error = 306;
-            else if ((block && block->decl < namePos)
-                || find_visible_value(state, scopes, id.name) != IT::TI_NULLIDX)
+            else if ((block && block->decl < name_pos)
+                || FindName(s, id.name) != IT::TI_NULLIDX)
                 error = 302;
 
             if (error)
-                report(state, error, nameToken);
+                Report(s, error, name);
 
             pos += 5;
             const std::size_t begin = pos;
-            const Type actual = expression_type(state, scopes, pos);
-            check_type(state, actual, expected, 308, begin);
+            const Type actual = Expr(s, pos);
+            CheckType(s, actual, expected, 308, begin);
             ++pos;
 
             if (!error)
             {
                 id.id_type = kind;
                 id.id_data_type = expected;
-                id.scope = scopes.back().name;
-                scopes.back().ids.push_back(nameToken.idxTI);
+                id.scope = scope;
+                s.names[s.names_n++] = name.idxTI;
             }
         }
 
-        static void analyze_assignment(Analysis& state, const ScopeStack& scopes, std::size_t& pos)
+        int BindFlux(State& s, LT::Entry& tok)
         {
-            auto& target = state.tokens[pos];
-            const int id = resolve_value(state, scopes, target);
-            if (id != IT::TI_NULLIDX && state.ids[id].id_type != Kind::FLUX)
-                report(state, 311, target);
+            const int id = Bind(s, tok);
+            if (id != IT::TI_NULLIDX && s.it.table[id].id_type != Kind::FLUX)
+            {
+                Report(s, 311, tok);
+                return IT::TI_NULLIDX;
+            }
 
-            pos += 2;
-            const std::size_t begin = pos;
-            const Type actual = expression_type(state, scopes, pos);
-            if (id != IT::TI_NULLIDX && state.ids[id].id_type == Kind::FLUX)
-                check_type(state, actual, state.ids[id].id_data_type, 308, begin);
-            ++pos;
+            return id;
         }
 
-        static void analyze_statements(Analysis& state, ScopeStack& scopes, std::size_t& pos)
+        void Assign(State& s, std::size_t& pos)
+        {
+            const int id = BindFlux(s, s.lt.table[pos]);
+            pos += 2;
+            const std::size_t begin = pos;
+            const Type type = Expr(s, pos);
+            ++pos;
+            if (id != IT::TI_NULLIDX)
+                CheckType(s, type, s.it.table[id].id_data_type, 308, begin);
+        }
+
+        void Body(State& s, const std::string& scope, std::size_t& pos)
         {
             for (;;)
             {
-                switch (state.tokens[pos].lexema)
+                switch (s.lt.table[pos].lexema)
                 {
                 case LEX_RUNE:
                 case LEX_FLUX:
-                    analyze_decl(state, scopes, pos);
+                    Decl(s, scope, pos);
                     break;
                 case LEX_LISTEN:
-                {
-                    auto& target = state.tokens[pos + 1];
-                    const int id = resolve_value(state, scopes, target);
-
-                    if (id != IT::TI_NULLIDX && state.ids[id].id_type != Kind::FLUX)
-                        report(state, 311, target);
-
+                    BindFlux(s, s.lt.table[pos + 1]);
                     pos += 3;
                     break;
-                }
                 case LEX_CHANT:
                     ++pos;
-                    if (state.tokens[pos].lexema == LEX_STR_LITERAL)
+                    if (s.lt.table[pos].lexema == LEX_STR_LITERAL)
                         ++pos;
                     else
-                        expression_type(state, scopes, pos);
+                        Expr(s, pos);
                     ++pos;
                     break;
                 case LEX_ID:
-                    if (state.tokens[pos + 1].lexema == LEX_LEFT_ARROW)
-                        analyze_assignment(state, scopes, pos);
+                    if (s.lt.table[pos + 1].lexema == LEX_LEFT_ARROW)
+                        Assign(s, pos);
                     else
                     {
-                        call_type(state, scopes, pos, CallContext::Statement);
+                        CallType(s, pos, StmtCall);
                         ++pos;
                     }
                     break;
                 case LEX_CYCLE:
                 {
-                    const std::string scope = scopes.back().name + "/" + std::to_string(pos++);
-                    scopes.push_back({ scope,{} });
-                    analyze_statements(state, scopes, pos);
-                    scopes.pop_back(); // Имена тела недоступны в until.
+                    const std::string inner = scope + "/" + std::to_string(pos++);
+                    const std::size_t mark = s.names_n;
+                    Body(s, inner, pos);
+                    s.names_n = mark; // Имена тела недоступны в until.
 
                     const std::size_t until = pos++;
-                    const Type condition = expression_type(state, scopes, pos);
-                    check_type(state, condition, Type::TRUTH, 312, until);
+                    const Type condition = Expr(s, pos);
+                    CheckType(s, condition, Type::TRUTH, 312, until);
                     ++pos;
                     break;
                 }
@@ -547,28 +567,54 @@ namespace Semantic
         }
     }
 
-    std::vector<Error::Entry> Analyze(LT::LexTable& lt, IT::IdTable& it)
+    Result Analyze(LT::LexTable& lt, IT::IdTable& it)
     {
-        Analysis state{ lt.table, it.table,{},{} };
-        register_library(state);
-        collect_blocks(state);
-        check_entry_point(state);
+        State s{ lt, it };
+        std::size_t blocks = 0;
+        for (std::size_t i = 0; i < lt.size; ++i)
+            if (lt.table[i].lexema == LEX_SPELL || lt.table[i].lexema == LEX_RITUAL)
+                ++blocks;
 
-        for (const auto& block : state.blocks)
+        try
         {
-            const auto& id = state.ids[block.id];
-            ScopeStack scopes{ { id.name, block.params } };
-            std::size_t pos = block.bodyBegin;
+            LoadLib(s);
+            s.blocks = new Block[blocks];
+            s.names = new int[it.size];
+            ReadBlocks(s);
+            CheckMain(s);
 
-            if (id.id_type == Kind::PROC)
-                analyze_statements(state, scopes, pos);
-            else
+            for (std::size_t i = 0; i < s.blocks_n; ++i)
             {
-                const Type actual = expression_type(state, scopes, pos);
-                check_type(state, actual, id.id_data_type, 310, block.bodyBegin);
+                const Block& block = s.blocks[i];
+                const IT::Entry& id = it.table[block.id];
+                std::size_t pos = block.body;
+
+                s.names_n = block.argc;
+                for (std::size_t j = 0; j < block.argc; ++j)
+                    s.names[j] = Param(s, block, j);
+
+                if (id.id_type == Kind::PROC)
+                    Body(s, id.name, pos);
+                else
+                    CheckType(s, Expr(s, pos), id.id_data_type, 310, block.body);
             }
         }
+        catch (...)
+        {
+            delete[] s.blocks;
+            delete[] s.names;
+            Free(s.res);
+            throw;
+        }
 
-        return std::move(state.errors);
+        delete[] s.blocks;
+        delete[] s.names;
+        return s.res;
+    }
+
+    void Free(Result& res)
+    {
+        delete[] res.errors;
+        res = {};
     }
 }

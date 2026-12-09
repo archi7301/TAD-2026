@@ -13,31 +13,35 @@ namespace Parm
 
     static void MakeName(wchar_t* dest, const wchar_t* src, const wchar_t* ext)
     {
-        const wchar_t* dot = nullptr;
-        const wchar_t* end = src;
+        const std::size_t length = std::wcslen(src);
+        std::size_t base = length;
 
-        for (; *end; ++end)
+        for (std::size_t i = 0; i < length; ++i)
         {
-            if (*end == L'\\' || *end == L'/')
-                dot = nullptr;
-            else if (*end == L'.')
-                dot = end;
+            if (src[i] == L'/' || src[i] == L'\\')
+                base = length;
+            else if (src[i] == L'.')
+                base = i;
         }
 
-        const std::size_t length = (dot ? dot : end) - src;
-        if (length + std::wcslen(ext) >= PARM_MAX_SIZE)
+        if (base + std::wcslen(ext) >= PARM_MAX_SIZE)
             throw ERROR_THROW(6);
 
-        std::wmemcpy(dest, src, length);
-        std::wcscpy(dest + length, ext);
+        std::wmemcpy(dest, src, base);
+        std::wcscpy(dest + base, ext);
     }
 
-    static bool StartsWith(const wchar_t* str, const wchar_t* key)
+    static bool ReadPath(const wchar_t* arg, const wchar_t* key, wchar_t* dest)
     {
-        return std::wcsncmp(str, key, std::wcslen(key)) == 0;
+        const std::size_t length = std::wcslen(key);
+        if (std::wcsncmp(arg, key, length) != 0)
+            return false;
+
+        std::wcscpy(dest, arg + length);
+        return true;
     }
 
-    static fs::path FullPath(const fs::path& path)
+    static std::wstring FullPath(const fs::path& path)
     {
         std::error_code error;
         fs::path full = fs::absolute(path, error);
@@ -48,7 +52,7 @@ namespace Parm
         if (error)
             throw ERROR_THROW(7);
 
-        return full;
+        return full.wstring();
     }
 
     static bool SameFile(const fs::path& left, const fs::path& right)
@@ -57,9 +61,9 @@ namespace Parm
         if (fs::equivalent(left, right, error))
             return true;
 
-        // Новые выходные файлы сравниваем по полному пути без учёта регистра.
-        const std::wstring a = FullPath(left).wstring();
-        const std::wstring b = FullPath(right).wstring();
+        // Сравниваем полные пути, даже если выходной файл ещё не создан.
+        const std::wstring a = FullPath(left);
+        const std::wstring b = FullPath(right);
         if (a.size() != b.size())
             return false;
 
@@ -68,6 +72,7 @@ namespace Parm
             if (std::towlower(a[i]) != std::towlower(b[i]))
                 return false;
         }
+
         return true;
     }
 
@@ -82,15 +87,17 @@ namespace Parm
                 throw ERROR_THROW(6);
 
             if (std::wcscmp(arg, PARM_RUN) == 0)
+            {
                 parm.run = true;
-            else if (StartsWith(arg, PARM_IN))
-                std::wcscpy(parm.in, arg + std::wcslen(PARM_IN));
-            else if (StartsWith(arg, PARM_OUT))
-                std::wcscpy(parm.out, arg + std::wcslen(PARM_OUT));
-            else if (StartsWith(arg, PARM_LOG))
-                std::wcscpy(parm.log, arg + std::wcslen(PARM_LOG));
-            else
-                throw ERROR_THROW(5);
+                continue;
+            }
+
+            if (ReadPath(arg, PARM_IN, parm.in) ||
+                ReadPath(arg, PARM_OUT, parm.out) ||
+                ReadPath(arg, PARM_LOG, parm.log))
+                continue;
+
+            throw ERROR_THROW(5);
         }
 
         if (!parm.in[0])

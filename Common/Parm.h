@@ -11,14 +11,13 @@
 
 namespace Parm
 {
-	struct PARM
-	{
-		wchar_t in[PARM_MAX_SIZE];
-		wchar_t out[PARM_MAX_SIZE];
-		wchar_t log[PARM_MAX_SIZE];
-		bool run;
-	};
+    struct PARM
+    {
+        wchar_t in[PARM_MAX_SIZE];
+        wchar_t out[PARM_MAX_SIZE];
+        wchar_t log[PARM_MAX_SIZE];
+        bool run;
+    };
 
-	// Бросает Error::Entry с кодами 1, 5, 6 при ошибках разбора
-	PARM GetParm(int argc, wchar_t* argv[]);
+    PARM GetParm(int argc, wchar_t* argv[]);
 }

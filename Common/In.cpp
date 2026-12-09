@@ -6,28 +6,26 @@
 
 namespace In
 {
-    enum CharClass { Forbidden, Code, Printable, Cyrillic };
     enum State { Normal, String, Comment };
 
-    static void FillTable(CharClass table[])
+    static void FillCodeTable(bool code[])
     {
-        for (int ch = 0x20; ch <= 0x7E; ++ch)
-            table[ch] = Printable;
-
         for (int ch = 'a'; ch <= 'z'; ++ch)
-            table[ch] = Code;
+            code[ch] = true;
 
         for (int ch = '0'; ch <= '9'; ++ch)
-            table[ch] = Code;
+            code[ch] = true;
 
-        for (const char* ch = "+-*<>=!~&|():,;'_ \t"; *ch; ++ch)
-            table[static_cast<unsigned char>(*ch)] = Code;
+        const char symbols[] = "+-*<>=!~&|():,;'_ \t";
+        for (int i = 0; symbols[i] != '\0'; ++i)
+            code[static_cast<unsigned char>(symbols[i])] = true;
+    }
 
-        // Кириллица Windows-1251 допускается в комментариях.
-        table[0xA8] = Cyrillic;
-        table[0xB8] = Cyrillic;
-        for (int ch = 0xC0; ch <= 0xFF; ++ch)
-            table[ch] = Cyrillic;
+    static bool IsCommentChar(unsigned char ch)
+    {
+        // В Windows-1251 буквы Ё и ё находятся отдельно от остальных.
+        return (ch >= ' ' && ch <= '~') || ch == '\t' ||
+            ch == 0xA8 || ch == 0xB8 || ch >= 0xC0;
     }
 
     static std::string ReadFile(const wchar_t* path)
@@ -52,19 +50,22 @@ namespace In
 
     static void AddError(IN& in, int col)
     {
-        if (in.errors.size() < IN_MAX_ERRORS)
-            in.errors.push_back(ERROR_THROW_IN(100, in.lines, col));
+        if (in.error_count < IN_MAX_ERRORS)
+        {
+            in.errors[in.error_count] = ERROR_THROW_IN(100, in.lines, col);
+            ++in.error_count;
+        }
     }
 
     IN GetIn(const wchar_t* path)
     {
-        IN in;
+        IN in{};
         in.original_text = ReadFile(path);
         in.text.reserve(in.original_text.size());
         const std::string& raw = in.original_text;
 
-        CharClass table[256]{};
-        FillTable(table);
+        bool code[256]{};
+        FillCodeTable(code);
 
         State state = Normal;
         int col = 0;
@@ -86,7 +87,7 @@ namespace In
             ++col;
             if (state == Comment)
             {
-                if (table[ch] == Forbidden)
+                if (!IsCommentChar(ch))
                     AddError(in, col);
                 continue;
             }
@@ -97,7 +98,10 @@ namespace In
                 continue;
             }
 
-            const bool allowed = state == String ? ch >= ' ' && ch <= '~' : table[ch] == Code;
+            bool allowed = code[ch];
+            if (state == String)
+                allowed = ch >= ' ' && ch <= '~';
+
             if (!allowed)
             {
                 AddError(in, col);
@@ -106,7 +110,12 @@ namespace In
 
             in.text += raw[i];
             if (ch == '\'')
-                state = state == String ? Normal : String;
+            {
+                if (state == String)
+                    state = Normal;
+                else
+                    state = String;
+            }
         }
 
         return in;

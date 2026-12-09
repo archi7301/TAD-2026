@@ -1,266 +1,339 @@
 #include "../Common/stdadx.h"
 #include "MFST.h"
 
+#include <cstdlib>
+#include <limits>
+#include <new>
 #include <ostream>
-#include <string_view>
-#include <utility>
 
 namespace MFST
 {
     namespace
     {
-        constexpr int invalidProgram = 200;
-        constexpr std::size_t traceWidth = 25;
+        constexpr int ERR_PROGRAM = 200;
+        constexpr std::size_t WIDTH = 25;
 
-        struct SavedState
+        struct Node
         {
-            std::size_t position;
-            std::vector<GRBALPHABET> stack;
-            short nextChain;
-            std::size_t ruleCount;
+            GRBALPHABET sym;
+            int err;
+            std::size_t prev;
         };
 
-        struct Diagnosis
+        struct Save
         {
-            std::size_t position;
+            std::size_t pos;
+            std::size_t top;
+            std::size_t used;
+            std::size_t count;
+            short alt;
+        };
+
+        struct Diag
+        {
+            std::size_t pos;
             int code;
         };
 
         struct State
         {
-            const std::vector<LT::Entry>& tokens;
-            const GRB::Greibach& grammar;
+            const LT::LexTable& lt;
+            const GRB::Greibach& gr;
             std::ostream* trace;
-            std::vector<GRBALPHABET> stack;
-            std::vector<SavedState> saved;
-            std::vector<AppliedRule> rules;
-            std::array<Diagnosis, 3> errors{};
-            std::size_t errorCount = 0;
-            std::size_t position = 0;
-            std::size_t traceStep = 0;
-            short nextChain = 0;
+            Node* stack = nullptr;
+            Save* saves = nullptr;
+            AppliedRule* rules = nullptr;
+            std::size_t stack_cap = 0, save_cap = 0, rule_cap = 0;
+            std::size_t top = 0, used = 1, saved = 0, count = 0;
+            std::size_t pos = 0, step = 0, errors = 0;
+            short alt = 0;
+            Diag diag[MAX_ERRORS]{};
         };
 
-        enum Step { Continue, Accepted, Rejected };
+        enum Status { Next, Ok, Fail };
 
-        GRBALPHABET tokenAt(const State& state, std::size_t position)
+        void* Grow(void* data, std::size_t& cap, std::size_t size)
         {
-            return position < state.tokens.size() ? state.tokens[position].lexema : state.grammar.end;
+            const std::size_t max = (std::numeric_limits<std::size_t>::max)() / size;
+            if (cap == max)
+                throw std::bad_alloc();
+
+            std::size_t next = 32;
+            if (cap > max / 2)
+                next = max;
+            else if (cap != 0)
+                next = cap * 2;
+
+            void* ptr = std::realloc(data, next * size);
+            if (!ptr)
+                throw std::bad_alloc();
+
+            cap = next;
+            return ptr;
         }
 
-        void writeColumn(std::ostream& output, std::string_view text, std::size_t width)
+        void Push(State& s, GRBALPHABET sym, int err)
         {
-            output << text;
-            // Начальные байты UTF-8 дают ширину русских заголовков в символах.
-            std::size_t length = 0;
-            for (unsigned char byte : text)
+            if (s.used >= s.stack_cap)
+                s.stack = static_cast<Node*>(Grow(s.stack, s.stack_cap, sizeof(Node)));
+
+            s.stack[s.used] = { sym, err, s.top };
+            s.top = s.used++;
+        }
+
+        GRBALPHABET Tok(const State& s, std::size_t pos)
+        {
+            if (pos < s.lt.size)
+                return s.lt.table[pos].lexema;
+            return s.gr.end;
+        }
+
+        void Col(std::ostream& out, const char* text, std::size_t width)
+        {
+            out << text;
+            std::size_t len = 0;
+            for (std::size_t i = 0; text[i] != '\0'; ++i)
             {
-                if ((byte & 0xc0) != 0x80)
-                    ++length;
+                const unsigned char ch = static_cast<unsigned char>(text[i]);
+                if ((ch & 0xc0) != 0x80)
+                    ++len;
             }
-            for (; length < width; ++length)
-                output.put(' ');
-            output << " : ";
+
+            for (; len < width; ++len)
+                out.put(' ');
+            out << " : ";
         }
 
-        void writeRow(std::ostream& output, std::string_view step, std::string_view rule,
-                      std::string_view tape, std::string_view stack)
+        void Row(std::ostream& out, const char* step, const char* rule,
+            const char* tape, const char* stack)
         {
-            writeColumn(output, step, 6);
-            writeColumn(output, rule, 40);
-            writeColumn(output, tape, 30);
-            output << stack << '\n';
+            Col(out, step, 6);
+            Col(out, rule, 40);
+            Col(out, tape, 30);
+            out << stack << '\n';
         }
 
-        void writeTrace(const State& state, std::string_view rule = {})
+        void Trace(const State& s, const char* rule = "")
         {
-            if (!state.trace)
+            if (!s.trace)
                 return;
 
-            char tape[traceWidth];
-            char stack[traceWidth];
+            char tape[WIDTH + 1]{}, stack[WIDTH + 1]{};
+            std::size_t tn = 0, sn = 0;
+            while (tn < WIDTH && s.pos + tn <= s.lt.size)
+            {
+                tape[tn] = GRB::symbolChar(Tok(s, s.pos + tn));
+                ++tn;
+            }
 
-            const std::size_t inputSize = state.tokens.size() + 1;
-            const std::size_t tapeSize = state.position < inputSize
-                ? std::min<std::size_t>(traceWidth, inputSize - state.position)
-                : 0;
-            const std::size_t stackSize = std::min<std::size_t>(traceWidth, state.stack.size());
+            std::size_t p = s.top;
+            while (p != 0 && sn < WIDTH)
+            {
+                stack[sn++] = GRB::symbolChar(s.stack[p].sym);
+                p = s.stack[p].prev;
+            }
 
-            for (std::size_t i = 0; i < tapeSize; ++i)
-                tape[i] = GRB::symbolChar(tokenAt(state, state.position + i));
-
-            for (std::size_t i = 0; i < stackSize; ++i)
-                stack[i] = GRB::symbolChar(state.stack[state.stack.size() - 1 - i]);
-
-            writeRow(*state.trace, std::to_string(state.traceStep), rule, {tape, tapeSize}, {stack, stackSize});
+            Row(*s.trace, std::to_string(s.step).c_str(), rule, tape, stack);
         }
 
-        void saveError(State& state, int code)
+        void SaveErr(State& s, int code)
         {
             std::size_t i = 0;
-            while (i < state.errorCount && state.errors[i].position > state.position)
+            while (i < s.errors && s.diag[i].pos > s.pos)
                 ++i;
 
-            if (i == state.errors.size() ||
-                (i < state.errorCount && state.errors[i].position == state.position))
+            if (i == MAX_ERRORS || (i < s.errors && s.diag[i].pos == s.pos))
                 return;
 
-            if (state.errorCount < state.errors.size())
-                ++state.errorCount;
+            if (s.errors < MAX_ERRORS)
+                ++s.errors;
+            for (std::size_t j = s.errors - 1; j > i; --j)
+                s.diag[j] = s.diag[j - 1];
 
-            for (std::size_t j = state.errorCount - 1; j > i; --j)
-                state.errors[j] = state.errors[j - 1];
-
-            state.errors[i] = {state.position, code};
+            s.diag[i] = { s.pos, code };
         }
 
-        Step restore(State& state)
+        Status Restore(State& s)
         {
-            if (state.saved.empty())
-                return Rejected;
+            if (s.saved == 0)
+                return Fail;
 
-            auto& saved = state.saved.back();
-            state.position = saved.position;
-            state.stack = std::move(saved.stack);
-            state.nextChain = saved.nextChain;
-            // Сбрасываем правила, применённые в отвергнутой ветке.
-            state.rules.resize(saved.ruleCount);
-            state.saved.pop_back();
-            writeTrace(state, "RESSTATE");
-            return Continue;
+            const Save& old = s.saves[--s.saved];
+            s.pos = old.pos;
+            s.top = old.top;
+            s.used = old.used;
+            s.count = old.count;
+            s.alt = old.alt;
+            Trace(s, "RESSTATE");
+            return Next;
         }
 
-        Step step(State& state)
+        Status Step(State& s)
         {
-            const auto inputSize = state.tokens.size() + 1;
-            if (state.position == inputSize && state.stack.empty())
-                return Accepted;
+            const std::size_t end = s.lt.size + 1;
+            if (s.pos == end && s.top == 0)
+                return Ok;
 
-            if (state.position == inputSize || state.stack.empty())
+            if (s.pos == end || s.top == 0)
             {
-                writeTrace(state, "Несогласованный конец разбора");
-                saveError(state, invalidProgram);
-                return restore(state);
+                Trace(s, "Несогласованный конец разбора");
+                SaveErr(s, ERR_PROGRAM);
+                return Restore(s);
             }
 
-            const auto token = tokenAt(state, state.position);
-            const auto top = state.stack.back();
-            if (top > 0)
+            const GRBALPHABET tok = Tok(s, s.pos);
+            const Node top = s.stack[s.top];
+            if (top.sym > 0)
             {
-                if (top == token)
+                if (top.sym != tok)
                 {
-                    writeTrace(state);
-                    state.stack.pop_back();
-                    ++state.position;
-                    state.nextChain = 0;
-                    return Continue;
+                    Trace(s, "TS_NOK/NS_NORULECHAIN");
+                    SaveErr(s, top.err);
+                    return Restore(s);
                 }
 
-                writeTrace(state, "TS_NOK/NS_NORULECHAIN");
-                const int code = top == state.grammar.end || state.rules.empty()
-                    ? invalidProgram
-                    : state.grammar.rules[state.rules.back().rule].error;
-                saveError(state, code);
-                return restore(state);
+                Trace(s);
+                s.top = top.prev;
+                ++s.pos;
+                s.alt = 0;
+                return Next;
             }
 
-            const short ruleIndex = GRB::findRule(state.grammar, top);
-            if (ruleIndex < 0)
+            const short num = GRB::findRule(s.gr, top.sym);
+            if (num < 0)
             {
-                writeTrace(state, "NS_ERROR");
-                saveError(state, invalidProgram);
-                return Rejected;
+                Trace(s, "NS_ERROR");
+                SaveErr(s, ERR_PROGRAM);
+                return Fail;
             }
 
-            const auto& rule = state.grammar.rules[ruleIndex];
-            const short chainIndex = GRB::findChain(rule, token, state.nextChain);
-            if (chainIndex < 0)
+            const GRB::Rule& rule = s.gr.rules[num];
+            const short alt = GRB::findChain(rule, tok, s.alt);
+            if (alt < 0)
             {
-                writeTrace(state, "NS_NORULECHAIN");
-                saveError(state, rule.error);
-                return restore(state);
+                Trace(s, "NS_NORULECHAIN");
+                SaveErr(s, rule.error);
+                return Restore(s);
             }
 
-            if (state.trace)
-                writeTrace(state, GRB::ruleText(rule, chainIndex));
+            if (s.trace)
+                Trace(s, GRB::ruleText(rule, alt).c_str());
 
-            const short next = GRB::findChain(rule, token, static_cast<short>(chainIndex + 1));
+            const short next = GRB::findChain(rule, tok, static_cast<short>(alt + 1));
             if (next >= 0)
             {
-                state.saved.push_back({state.position, state.stack, next, state.rules.size()});
-                if (state.trace)
-                    writeTrace(state, "SAVESTATE: " + std::to_string(state.saved.size()));
+                if (s.saved == s.save_cap)
+                    s.saves = static_cast<Save*>(Grow(s.saves, s.save_cap, sizeof(Save)));
+
+                // Ветки разделяют уже записанные узлы стека.
+                s.saves[s.saved++] = { s.pos, s.top, s.used, s.count, next };
+                if (s.trace)
+                    Trace(s, ("SAVESTATE: " + std::to_string(s.saved)).c_str());
             }
 
-            state.rules.push_back({state.position, ruleIndex, chainIndex});
-            state.stack.pop_back();
-            const auto& chain = rule.chains[chainIndex];
-            // Кладём цепочку справа налево, чтобы первым сверить её начальный символ.
+            if (s.count == s.rule_cap)
+                s.rules = static_cast<AppliedRule*>(Grow(s.rules, s.rule_cap, sizeof(AppliedRule)));
+            s.rules[s.count++] = { s.pos, num, alt };
+            s.top = top.prev;
+
+            const GRB::Chain& chain = rule.chains[alt];
             for (short i = chain.size; i > 0; --i)
-                state.stack.push_back(chain.symbols[i - 1]);
+                Push(s, chain.symbols[i - 1], rule.error);
 
-            writeTrace(state);
-            state.nextChain = 0;
-            return Continue;
-        }
-    }
-
-    Result parse(const LT::LexTable& lexTable, const GRB::Greibach& grammar, std::ostream* trace)
-    {
-        State state{lexTable.table, grammar, trace, {grammar.end, grammar.start}, {}, {}};
-        state.rules.reserve(state.tokens.size());
-
-        if (trace)
-            writeRow(*trace, "Шаг", "Правило", "Входная лента", "Стек");
-
-        auto status = step(state);
-        while (status == Continue)
-        {
-            ++state.traceStep;
-            status = step(state);
+            Trace(s);
+            s.alt = 0;
+            return Next;
         }
 
-        Result result;
-        result.accepted = status == Accepted;
-
-        writeTrace(state, result.accepted ? "LENTA_END" : "Разбор прерван");
-        if (trace)
+        Result Run(State& s)
         {
-            *trace << std::string(100, '-') << '\n';
-            if (result.accepted)
-                *trace << "Синтаксический анализ выполнен без ошибок. Лексем: "
-                       << state.tokens.size() << '\n';
-            else
-                *trace << "Синтаксический анализ завершён с ошибкой.\n";
-        }
+            Push(s, s.gr.end, ERR_PROGRAM);
+            Push(s, s.gr.start, ERR_PROGRAM);
 
-        if (result.accepted)
-        {
-            result.rules = std::move(state.rules);
-            return result;
-        }
+            if (s.trace)
+                Row(*s.trace, "Шаг", "Правило", "Входная лента", "Стек");
 
-        for (std::size_t i = 0; i < state.errorCount; ++i)
-        {
-            const auto& error = state.errors[i];
-            int line = 1;
-            int column = 1;
-            if (!state.tokens.empty())
+            Status status = Step(s);
+            while (status == Next)
             {
-                const auto& token = error.position < state.tokens.size()
-                    ? state.tokens[error.position] : state.tokens.back();
-                line = token.sn;
-                column = token.pos;
+                ++s.step;
+                status = Step(s);
             }
-            result.errors[i] = Error::geterrorin(error.code, line, column);
+
+            Result res;
+            res.accepted = status == Ok;
+            Trace(s, res.accepted ? "LENTA_END" : "Разбор прерван");
+            if (s.trace)
+            {
+                *s.trace << std::string(100, '-') << '\n';
+                if (res.accepted)
+                    *s.trace << "Синтаксический анализ выполнен без ошибок. Лексем: " << s.lt.size << '\n';
+                else
+                    *s.trace << "Синтаксический анализ завершён с ошибкой.\n";
+            }
+
+            if (res.accepted)
+            {
+                res.rules = s.rules;
+                res.count = s.count;
+                s.rules = nullptr;
+                return res;
+            }
+
+            res.error_count = s.errors;
+            for (std::size_t i = 0; i < s.errors; ++i)
+            {
+                const Diag& d = s.diag[i];
+                int line = 1, col = 1;
+                if (s.lt.size != 0)
+                {
+                    const LT::Entry& tok = s.lt.table[d.pos < s.lt.size ? d.pos : s.lt.size - 1];
+                    line = tok.sn;
+                    col = tok.pos;
+                }
+                res.errors[i] = Error::geterrorin(d.code, line, col);
+            }
+
+            return res;
         }
 
-        return result;
+        void Clean(State& s)
+        {
+            std::free(s.stack);
+            std::free(s.saves);
+            std::free(s.rules);
+        }
     }
 
-    void writeRules(const Result& result, const GRB::Greibach& grammar, std::ostream& output)
+    Result parse(const LT::LexTable& lt, const GRB::Greibach& gr, std::ostream* trace)
     {
-        for (const auto& entry : result.rules)
-            output << entry.position << ": " << GRB::ruleText(grammar.rules[entry.rule], entry.chain) << '\n';
+        State s{ lt, gr, trace };
+        try
+        {
+            Result res = Run(s);
+            Clean(s);
+            return res;
+        }
+        catch (...)
+        {
+            Clean(s);
+            throw;
+        }
+    }
+
+    void writeRules(const Result& res, const GRB::Greibach& gr, std::ostream& out)
+    {
+        for (std::size_t i = 0; i < res.count; ++i)
+        {
+            const AppliedRule& step = res.rules[i];
+            out << step.position << ": " << GRB::ruleText(gr.rules[step.rule], step.chain) << '\n';
+        }
+    }
+
+    void Free(Result& res)
+    {
+        std::free(res.rules);
+        res.rules = nullptr;
+        res.count = 0;
     }
 }

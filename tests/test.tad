@@ -1,8 +1,5 @@
-ritual main() =
-open
-    flux x: octet <- 0;
-    listen x;
-    chant x | 3;
-    chant x & 10;
-    chant ~x;
+ritual main() = open
+    flux x: octet <- 5;
+    x <- x + 1;
+    chant x;
 close

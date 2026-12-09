@@ -2,29 +2,27 @@
 
 #include <cstddef>
 #include <string>
-#include <vector>
 
 namespace FST
 {
-	constexpr char ANY_LETTER = '\x01';
-	constexpr char ANY_DIGIT = '\x02';
-	constexpr char STRING_CHAR = '\x03';
+    constexpr char LETTER = '\x01';
+    constexpr char DIGIT = '\x02';
+    constexpr char STR_CHAR = '\x03';
+    constexpr char NONZERO = '\x04';
 
-	struct Relation
-	{
-		char symbol;
-		std::size_t next;
-	};
+    struct Edge
+    {
+        int from;
+        char ch;
+        int to;
+    };
 
-	struct FST
-	{
-		std::vector<std::vector<Relation>> states; // состояние 0 - начальное
-		std::vector<bool> isFinal;
-	};
+    struct FST
+    {
+        const Edge* edges;
+        std::size_t count;
+        const bool* final;
+    };
 
-	FST Create(std::size_t stateCount);
-	void AddRelation(FST& fst, std::size_t from, char symbol, std::size_t to);
-	void SetFinal(FST& fst, std::size_t state);
-	FST MakeWord(const std::string& word);
-	bool Execute(const FST& fst, const std::string& text);
+    bool Run(const FST& fst, const std::string& text);
 }

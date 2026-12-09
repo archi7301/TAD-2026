@@ -3,28 +3,125 @@
 #include "../Common/Parm.h"
 #include "../Common/In.h"
 #include "../Common/Log.h"
+#include "../Common/Out.h"
 #include "../Lexer/Lexer.h"
 #include "../Syntax/MFST.h"
 #include "../Semantic/Semantic.h"
 #include "../PolishNotation/PolishNotation.h"
+#include "../Generator/Generator.h"
+#include "../VM/VM.h"
 
-static void PrintError(const Error::Entry& error)
+namespace
 {
-    printf("%s\n", Error::ToString(error).c_str());
-}
-
-static int ReportErrors(Log::LOG& log, const std::vector<Error::Entry>& errors)
-{
-    Log::WriteSection(log, LOG_SECT_ERRORS);
-
-    for (const Error::Entry& error : errors)
+    struct Work
     {
-        PrintError(error);
-        Log::WriteError(log, error);
+        Lexer::LEX lex{};
+        MFST::Result syn{};
+        Semantic::Result sem{};
+        Out::IMAGE img{};
+    };
+
+    void Free(Work& w)
+    {
+        Out::Free(w.img);
+        Semantic::Free(w.sem);
+        MFST::Free(w.syn);
+        Lexer::Free(w.lex);
     }
 
-    Log::Flush(log);
-    return 1;
+    int Report(Log::LOG& log, const Error::Entry* errors, std::size_t count)
+    {
+        Log::WriteSection(log, LOG_SECT_ERRORS);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            printf("%s\n", Error::ToString(errors[i]).c_str());
+            Log::WriteError(log, errors[i]);
+        }
+
+        Log::Flush(log);
+        return 1;
+    }
+
+    int Run(Log::LOG& log, Work& w, const Parm::PARM& parm)
+    {
+        Log::WriteHeader(log, parm);
+
+        const In::IN in = In::GetIn(parm.in);
+        Log::WriteSource(log, in);
+        if (in.error_count != 0)
+            return Report(log, in.errors, in.error_count);
+
+        w.lex = Lexer::Analyze(in);
+        if (w.lex.count != 0)
+            return Report(log, w.lex.errors, w.lex.count);
+
+        auto& lt = w.lex.lexTable;
+        auto& it = w.lex.idTable;
+        const auto gr = GRB::getGreibach();
+
+        Log::WriteSection(log, "Трассировка синтаксического анализа");
+        if (parm.run)
+        {
+            w.syn = MFST::parse(lt, gr, &log.file);
+        }
+        else
+        {
+            std::ostringstream trace;
+            w.syn = MFST::parse(lt, gr, &trace);
+
+            const auto text = trace.str();
+            log.file << text;
+            std::cout << text;
+        }
+        Log::WriteLine(log, "");
+
+        if (!w.syn.accepted)
+        {
+            if (w.syn.error_count != 0)
+                throw w.syn.errors[0];
+
+            throw Error::geterror(200);
+        }
+
+        w.sem = Semantic::Analyze(lt, it);
+        Log::WriteLexTable(log, lt);
+        Log::WriteIdTable(log, it);
+        MFST::Free(w.syn);
+
+        if (w.sem.count != 0)
+            return Report(log, w.sem.errors, w.sem.count);
+
+        std::ostringstream pn;
+        const int failed = PN::Transform(lt, it, &pn, !parm.run);
+        if (failed >= 0)
+        {
+            if (static_cast<std::size_t>(failed) >= lt.size)
+                throw Error::geterror(204);
+
+            const auto& tok = lt.table[failed];
+            throw Error::geterrorin(204, tok.sn, tok.pos);
+        }
+
+        Log::WriteSection(log, LOG_SECT_RPN);
+        Log::WriteLine(log, pn.str().c_str());
+
+        Log::WriteSection(log, "Таблица лексем после ПОЛИЗ");
+        PN::WriteTable(log.file, lt);
+
+        if (!Gen::Generate(lt, it, w.img))
+        {
+            const char* text = "Генератор не смог сформировать байт-код.";
+            printf("%s\n", text);
+            Log::WriteSection(log, LOG_SECT_ERRORS);
+            Log::WriteLine(log, text);
+            Log::Flush(log);
+            return 1;
+        }
+
+        Out::Write(parm.out, w.img);
+        Log::Flush(log);
+        return 0;
+    }
 }
 
 int wmain(int argc, wchar_t* argv[])
@@ -33,70 +130,41 @@ int wmain(int argc, wchar_t* argv[])
     SetConsoleOutputCP(CP_UTF8);
 
     Log::LOG log;
+    Work w{};
     try
     {
-        const Parm::PARM parm = Parm::GetParm(argc, argv);
+        const auto parm = Parm::GetParm(argc, argv);
         log = Log::Open(parm.log);
-        Log::WriteHeader(log, parm);
+        const int status = Run(log, w, parm);
+        Free(w);
 
-        const In::IN in = In::GetIn(parm.in);
-        Log::WriteSource(log, in);
-        if (!in.errors.empty())
-            return ReportErrors(log, in.errors);
+        if (status == 0 && parm.run)
+            VM::Run(parm.out);
 
-        Lexer::LEX lex = Lexer::Analyze(in);
-        if (!lex.errors.empty())
-            return ReportErrors(log, lex.errors);
-
-        const auto grammar = GRB::getGreibach();
-        const auto syntax = MFST::parse(lex.lexTable, grammar, &std::cout);
-        if (!syntax.accepted)
-            throw syntax.errors[0].value_or(Error::geterror(200));
-
-        const auto semanticErrors = Semantic::Analyze(lex.lexTable, lex.idTable);
-        Log::WriteLexTable(log, lex.lexTable);
-        Log::WriteIdTable(log, lex.idTable);
-
-        std::ostringstream rules;
-        MFST::writeRules(syntax, grammar, rules);
-        Log::WriteSection(log, LOG_SECT_TREE);
-        Log::WriteLine(log, rules.str().c_str());
-
-        if (!semanticErrors.empty())
-            return ReportErrors(log, semanticErrors);
-
-        std::ostringstream rpn;
-
-        const int failed = PN::Transform(lex.lexTable, lex.idTable, &rpn);
-        if (failed >= 0)
-        {
-            const auto& token = lex.lexTable.table[failed];
-            throw Error::geterrorin(204, token.sn, token.pos);
-        }
-
-        Log::WriteSection(log, LOG_SECT_RPN);
-        Log::WriteLine(log, rpn.str().c_str());
-
-        Log::Flush(log);
-        return 0;
+        return status;
     }
-    catch (const Error::Entry& error)
+    catch (const Error::Entry& err)
     {
-        PrintError(error);
-        if (error.id == 3)
+        Free(w);
+        if (err.id == 3)
+        {
+            printf("%s\n", Error::ToString(err).c_str());
             return 1;
+        }
 
         try
         {
-            Log::WriteSection(log, LOG_SECT_ERRORS);
-            Log::WriteError(log, error);
-            Log::Flush(log);
+            return Report(log, &err, 1);
         }
-        catch (const Error::Entry& logError)
+        catch (const Error::Entry& log_err)
         {
-            PrintError(logError);
+            printf("%s\n", Error::ToString(log_err).c_str());
+            return 1;
         }
-
-        return 1;
+    }
+    catch (...)
+    {
+        Free(w);
+        throw;
     }
 }

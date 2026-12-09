@@ -4,14 +4,13 @@
 #include "../Common/Error.h"
 #include "../Common/LT.h"
 
-#include <array>
 #include <cstddef>
 #include <iosfwd>
-#include <optional>
-#include <vector>
 
 namespace MFST
 {
+    constexpr std::size_t MAX_ERRORS = 3;
+
     struct AppliedRule
     {
         std::size_t position;
@@ -22,11 +21,14 @@ namespace MFST
     struct Result
     {
         bool accepted = false;
-        std::vector<AppliedRule> rules;
-        std::array<std::optional<Error::Entry>, 3> errors{};
+        AppliedRule* rules = nullptr;
+        std::size_t count = 0;
+        Error::Entry errors[MAX_ERRORS]{};
+        std::size_t error_count = 0;
     };
 
-    Result parse(const LT::LexTable& lexTable, const GRB::Greibach& grammar,
-                 std::ostream* trace = nullptr);
-    void writeRules(const Result& result, const GRB::Greibach& grammar, std::ostream& output);
+    Result parse(const LT::LexTable& lt, const GRB::Greibach& gr,
+        std::ostream* trace = nullptr);
+    void writeRules(const Result& res, const GRB::Greibach& gr, std::ostream& out);
+    void Free(Result& res);
 }

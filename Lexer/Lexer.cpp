@@ -2,7 +2,8 @@
 #include "FST.h"
 #include "../Common/Bytecode.h"
 
-#include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -24,103 +25,97 @@ namespace Lexer
 
     struct Rule
     {
-        FST::FST fst;
-        char lexema;
+        const char* text;
+        char lex;
         char attr = LT::ATTR_NONE;
     };
 
-    static void AddWord(std::vector<Rule>& rules, const std::string& word, char lexema, char attr = LT::ATTR_NONE)
+    static const Rule words[] = {
+        { "summon", LEX_SUMMON },
+        { "lore", LEX_LORE },
+        { "spell", LEX_SPELL },
+        { "ritual", LEX_RITUAL },
+        { "open", LEX_OPEN },
+        { "close", LEX_CLOSE },
+        { "rune", LEX_RUNE },
+        { "flux", LEX_FLUX },
+        { "chant", LEX_CHANT },
+        { "listen", LEX_LISTEN },
+        { "when", LEX_WHEN },
+        { "then", LEX_THEN },
+        { "else", LEX_ELSE },
+        { "cycle", LEX_CYCLE },
+        { "until", LEX_UNTIL },
+        { "octet", LEX_OCTET, LT::ATTR_OCTET },
+        { "truth", LEX_TRUTH, LT::ATTR_TRUTH },
+        { "yes", LEX_YES },
+        { "no", LEX_NO },
+        { "|", LEX_FUSE },
+        { "&", LEX_MASK },
+        { "~", LEX_FLIP },
+        { ";", LEX_SEMICOLON },
+        { ",", LEX_COMMA },
+        { "(", LEX_LEFTHESIS },
+        { ")", LEX_RIGHTHESIS },
+        { ":", LEX_COLON },
+        { "=", LEX_EQUALS },
+        { "+", LEX_PLUS },
+        { "-", LEX_MINUS },
+        { "*", LEX_STAR },
+        { "<", LEX_LEFT_ANGLE_BRACKET },
+        { ">", LEX_RIGHT_ANGLE_BRACKET },
+        { "->", LEX_RIGHT_ARROW },
+        { "<-", LEX_LEFT_ARROW },
+        { "~>", LEX_TILDE_ARROW },
+        { "==", LEX_EQUAL },
+        { "!=", LEX_NOT_EQUAL },
+    };
+
+    static const FST::Edge id_edges[] = {
+        { 0, FST::LETTER, 1 },{ 1, FST::LETTER, 1 },
+        { 1, FST::DIGIT, 1 },{ 1, '_', 1 }
+    };
+    static const bool id_end[] = { false, true };
+
+    static const FST::Edge num_edges[] = {
+        { 0, '0', 1 },{ 0, FST::NONZERO, 2 },{ 2, FST::DIGIT, 2 }
+    };
+    static const bool num_end[] = { false, true, true };
+
+    static const FST::Edge str_edges[] = {
+        { 0, '\'', 1 },{ 1, FST::STR_CHAR, 1 },{ 1, '\'', 2 }
+    };
+    static const bool str_end[] = { false, false, true };
+
+    static Rule Find(const std::string& text)
     {
-        rules.push_back({ FST::MakeWord(word), lexema, attr });
+        // Ключевые слова проверяются до общего правила идентификатора.
+        for (const Rule& rule : words)
+        {
+            if (text == rule.text)
+                return rule;
+        }
+
+        if (FST::Run({ id_edges, sizeof(id_edges) / sizeof(id_edges[0]), id_end }, text))
+            return { nullptr, LEX_ID };
+
+        if (FST::Run({ num_edges, sizeof(num_edges) / sizeof(num_edges[0]), num_end }, text))
+            return { nullptr, LEX_INT_LITERAL };
+
+        if (FST::Run({ str_edges, sizeof(str_edges) / sizeof(str_edges[0]), str_end }, text))
+            return { nullptr, LEX_STR_LITERAL };
+
+        return { nullptr, 0 };
     }
 
-    static std::vector<Rule> BuildRules()
+    static int Check(const Token& tok)
     {
-        std::vector<Rule> rules;
-
-        // Classify выбирает первое совпадение, поэтому ключевые слова идут до идентификатора.
-        AddWord(rules, "summon", LEX_SUMMON);
-        AddWord(rules, "lore", LEX_LORE);
-        AddWord(rules, "spell", LEX_SPELL);
-        AddWord(rules, "ritual", LEX_RITUAL);
-        AddWord(rules, "open", LEX_OPEN);
-        AddWord(rules, "close", LEX_CLOSE);
-        AddWord(rules, "rune", LEX_RUNE);
-        AddWord(rules, "flux", LEX_FLUX);
-        AddWord(rules, "chant", LEX_CHANT);
-        AddWord(rules, "listen", LEX_LISTEN);
-        AddWord(rules, "when", LEX_WHEN);
-        AddWord(rules, "then", LEX_THEN);
-        AddWord(rules, "else", LEX_ELSE);
-        AddWord(rules, "cycle", LEX_CYCLE);
-        AddWord(rules, "until", LEX_UNTIL);
-        AddWord(rules, "octet", LEX_OCTET, LT::ATTR_OCTET);
-        AddWord(rules, "truth", LEX_TRUTH, LT::ATTR_TRUTH);
-        AddWord(rules, "yes", LEX_YES);
-        AddWord(rules, "no", LEX_NO);
-        AddWord(rules, "|", LEX_FUSE);
-        AddWord(rules, "&", LEX_MASK);
-        AddWord(rules, "~", LEX_FLIP);
-
-        AddWord(rules, ";", LEX_SEMICOLON);
-        AddWord(rules, ",", LEX_COMMA);
-        AddWord(rules, "(", LEX_LEFTHESIS);
-        AddWord(rules, ")", LEX_RIGHTHESIS);
-        AddWord(rules, ":", LEX_COLON);
-        AddWord(rules, "=", LEX_EQUALS);
-        AddWord(rules, "+", LEX_PLUS);
-        AddWord(rules, "-", LEX_MINUS);
-        AddWord(rules, "*", LEX_STAR);
-        AddWord(rules, "<", LEX_LEFT_ANGLE_BRACKET);
-        AddWord(rules, ">", LEX_RIGHT_ANGLE_BRACKET);
-        AddWord(rules, "->", LEX_RIGHT_ARROW);
-        AddWord(rules, "<-", LEX_LEFT_ARROW);
-        AddWord(rules, "~>", LEX_TILDE_ARROW);
-        AddWord(rules, "==", LEX_EQUAL);
-        AddWord(rules, "!=", LEX_NOT_EQUAL);
-
-        {
-            Rule rule{ FST::Create(2), LEX_ID };
-            FST::AddRelation(rule.fst, 0, FST::ANY_LETTER, 1);
-            FST::AddRelation(rule.fst, 1, FST::ANY_LETTER, 1);
-            FST::AddRelation(rule.fst, 1, FST::ANY_DIGIT, 1);
-            FST::AddRelation(rule.fst, 1, '_', 1);
-            FST::SetFinal(rule.fst, 1);
-            rules.push_back(std::move(rule));
-        }
-
-        {
-            Rule rule{ FST::Create(3), LEX_INT_LITERAL };
-            FST::AddRelation(rule.fst, 0, '0', 1);
-            for (char ch = '1'; ch <= '9'; ++ch)
-                FST::AddRelation(rule.fst, 0, ch, 2);
-
-            FST::AddRelation(rule.fst, 2, FST::ANY_DIGIT, 2);
-            FST::SetFinal(rule.fst, 1);
-            FST::SetFinal(rule.fst, 2);
-            rules.push_back(std::move(rule));
-        }
-
-        {
-            Rule rule{ FST::Create(3), LEX_STR_LITERAL };
-            FST::AddRelation(rule.fst, 0, '\'', 1);
-            FST::AddRelation(rule.fst, 1, FST::STRING_CHAR, 1);
-            FST::AddRelation(rule.fst, 1, '\'', 2);
-            FST::SetFinal(rule.fst, 2);
-            rules.push_back(std::move(rule));
-        }
-
-        return rules;
-    }
-
-    static int TokenError(const Token& token)
-    {
-        const char first = token.text.front();
-        const std::size_t length = token.text.size();
+        const char first = tok.text.front();
+        const std::size_t length = tok.text.size();
 
         if (first == '\'')
         {
-            if (length < 2 || token.text.back() != '\'')
+            if (length < 2 || tok.text.back() != '\'')
                 return 101;
 
             if (length - 2 > TBC_MAX_STRING_SIZE)
@@ -134,50 +129,39 @@ namespace Lexer
         return 0;
     }
 
-    static const Rule* Classify(const std::vector<Rule>& rules, const std::string& text)
+    static void Advance(const std::string& text, Cursor& cur)
     {
-        for (const Rule& rule : rules)
+        if (text[cur.index] == '\n')
         {
-            if (FST::Execute(rule.fst, text))
-                return &rule;
-        }
-
-        return nullptr;
-    }
-
-    static void Advance(const std::string& text, Cursor& cursor)
-    {
-        if (text[cursor.index] == '\n')
-        {
-            cursor.line++;
-            cursor.pos = 1;
+            cur.line++;
+            cur.pos = 1;
         }
         else
-            cursor.pos++;
+            cur.pos++;
 
-        cursor.index++;
+        cur.index++;
     }
 
-    static void SkipWhitespace(const std::string& text, Cursor& cursor)
+    static void SkipSpace(const std::string& text, Cursor& cur)
     {
-        while (cursor.index < text.size())
+        while (cur.index < text.size())
         {
-            const char ch = text[cursor.index];
+            const char ch = text[cur.index];
             if (ch == ' ' || ch == '\t' || ch == '\n')
-                Advance(text, cursor);
+                Advance(text, cur);
             else
                 break;
         }
     }
 
-    static bool IsWordChar(char ch)
+    static bool WordChar(char ch)
     {
         return (ch >= 'a' && ch <= 'z') ||
-               (ch >= '0' && ch <= '9') ||
-               ch == '_';
+            (ch >= '0' && ch <= '9') ||
+            ch == '_';
     }
 
-    static bool IsDoubleSymbol(char first, char second)
+    static bool Pair(char first, char second)
     {
         return (first == '-' && second == '>') ||
             (first == '<' && second == '-') ||
@@ -186,75 +170,75 @@ namespace Lexer
             (first == '!' && second == '=');
     }
 
-    static bool NextToken(const std::string& text, Cursor& cursor, Token& token)
+    static bool Next(const std::string& text, Cursor& cur, Token& tok)
     {
-        SkipWhitespace(text, cursor);
-        if (cursor.index == text.size())
+        SkipSpace(text, cur);
+        if (cur.index == text.size())
             return false;
 
-        const std::size_t start = cursor.index;
-        token.line = cursor.line;
-        token.pos = cursor.pos;
+        const std::size_t start = cur.index;
+        tok.line = cur.line;
+        tok.pos = cur.pos;
 
         if (text[start] == '\'')
         {
-            Advance(text, cursor);
+            Advance(text, cur);
 
             // Незакрытая строка заканчивается перед переводом строки или на конце файла.
-            while (cursor.index < text.size() && text[cursor.index] != '\'' && text[cursor.index] != '\n')
-                Advance(text, cursor);
+            while (cur.index < text.size() && text[cur.index] != '\'' && text[cur.index] != '\n')
+                Advance(text, cur);
 
-            if (cursor.index < text.size() && text[cursor.index] == '\'')
-                Advance(text, cursor);
+            if (cur.index < text.size() && text[cur.index] == '\'')
+                Advance(text, cur);
         }
-        else if (IsWordChar(text[start]))
+        else if (WordChar(text[start]))
         {
-            while (cursor.index < text.size() && IsWordChar(text[cursor.index]))
-                Advance(text, cursor);
+            while (cur.index < text.size() && WordChar(text[cur.index]))
+                Advance(text, cur);
         }
         else
         {
-            Advance(text, cursor);
-            if (cursor.index < text.size() && IsDoubleSymbol(text[start], text[cursor.index]))
-                Advance(text, cursor);
+            Advance(text, cur);
+            if (cur.index < text.size() && Pair(text[start], text[cur.index]))
+                Advance(text, cur);
         }
 
-        token.text.assign(text, start, cursor.index - start);
+        tok.text.assign(text, start, cur.index - start);
         return true;
     }
 
-    static int SaveIdEntry(LEX& result, const Token& token, char lexema)
+    static int SaveId(LEX& lex, const Token& tok, char kind)
     {
-        if (lexema != LEX_ID && lexema != LEX_STR_LITERAL && lexema != LEX_INT_LITERAL)
+        if (kind != LEX_ID && kind != LEX_STR_LITERAL && kind != LEX_INT_LITERAL)
             return LT::LT_TI_NULLIDX;
 
         IT::Entry entry{};
         int index = IT::TI_NULLIDX;
 
-        if (lexema == LEX_ID)
+        if (kind == LEX_ID)
         {
-            entry.name = token.text;
+            entry.name = tok.text;
         }
-        else if (lexema == LEX_STR_LITERAL)
+        else if (kind == LEX_STR_LITERAL)
         {
             entry.id_type = IT::ID_TYPE::LITERAL;
             entry.id_data_type = IT::ID_DATA_TYPE::STR;
-            entry.str = token.text.substr(1, token.text.size() - 2);
-            index = IT::FindLiteral(result.idTable, entry.str);
+            entry.str = tok.text.substr(1, tok.text.size() - 2);
+            index = IT::FindLiteral(lex.idTable, entry.str);
         }
         else
         {
             entry.id_type = IT::ID_TYPE::LITERAL;
             // yes и no имеют тот же код лексемы, что и целые числа.
-            if (token.text == "yes" || token.text == "no")
+            if (tok.text == "yes" || tok.text == "no")
             {
                 entry.id_data_type = IT::ID_DATA_TYPE::TRUTH;
-                entry.value = (token.text == "yes") ? 1 : 0;
+                entry.value = (tok.text == "yes") ? 1 : 0;
             }
             else
             {
                 entry.id_data_type = IT::ID_DATA_TYPE::OCTET;
-                for (char ch : token.text)
+                for (char ch : tok.text)
                 {
                     entry.value = entry.value * 10 + (ch - '0');
                     if (entry.value > 255)
@@ -265,47 +249,98 @@ namespace Lexer
                     }
                 }
             }
-            index = IT::FindLiteral(result.idTable, entry.id_data_type, entry.value);
+            index = IT::FindLiteral(lex.idTable, entry.id_data_type, entry.value);
         }
 
         if (index == IT::TI_NULLIDX)
         {
-            index = static_cast<int>(result.idTable.table.size());
-            entry.idx_first_LE = static_cast<int>(result.lexTable.table.size());
-            IT::Add(result.idTable, std::move(entry));
+            index = static_cast<int>(lex.idTable.size);
+            entry.idx_first_LE = static_cast<int>(lex.lexTable.size);
+            IT::Add(lex.idTable, std::move(entry));
         }
 
         return index;
     }
 
-    LEX Analyze(const In::IN& in)
+    static void AddErr(LEX& lex, const Error::Entry& err)
     {
-        static const auto rules = BuildRules();
-        LEX result{ LT::Create(), IT::Create(), {} };
-        Cursor cursor;
-        Token token;
-
-        while (NextToken(in.text, cursor, token))
+        if (lex.count == lex.capacity)
         {
-            const int error = TokenError(token);
-            const Rule* rule = error == 0 ? Classify(rules, token.text) : nullptr;
+            const std::size_t max = (std::numeric_limits<std::size_t>::max)() / sizeof(Error::Entry);
+            if (lex.capacity == max)
+                throw std::length_error("Lexer errors");
 
-            if (!rule)
-            {
-                const int code = error == 0 ? 102 : error;
-                result.errors.push_back(Error::geterrorin(code, token.line, token.pos));
-                continue;
-            }
+            std::size_t cap = 8;
+            if (lex.capacity > max / 2)
+                cap = max;
+            else if (lex.capacity != 0)
+                cap = lex.capacity * 2;
 
-            LT::Entry entry{};
-            entry.lexema = rule->lexema;
-            entry.attr = rule->attr;
-            entry.sn = token.line;
-            entry.pos = token.pos;
-            entry.idxTI = SaveIdEntry(result, token, entry.lexema);
-            LT::Add(result.lexTable, entry);
+            Error::Entry* errors = new Error::Entry[cap];
+            for (std::size_t i = 0; i < lex.count; ++i)
+                errors[i] = lex.errors[i];
+
+            delete[] lex.errors;
+            lex.errors = errors;
+            lex.capacity = cap;
         }
 
-        return result;
+        lex.errors[lex.count++] = err;
+    }
+
+    void Free(LEX& lex)
+    {
+        LT::Free(lex.lexTable);
+        IT::Free(lex.idTable);
+        delete[] lex.errors;
+        lex.errors = nullptr;
+        lex.count = 0;
+        lex.capacity = 0;
+    }
+
+    LEX Analyze(const In::IN& in)
+    {
+        LEX lex{};
+        Cursor cur;
+        Token tok;
+
+        try
+        {
+            lex.idTable = IT::Create();
+            lex.lexTable = LT::Create();
+
+            while (Next(in.text, cur, tok))
+            {
+                int err = Check(tok);
+                Rule rule{};
+                if (err == 0)
+                {
+                    rule = Find(tok.text);
+                    if (rule.lex == 0)
+                        err = 102;
+                }
+
+                if (err != 0)
+                {
+                    AddErr(lex, Error::geterrorin(err, tok.line, tok.pos));
+                    continue;
+                }
+
+                LT::Entry entry{};
+                entry.lexema = rule.lex;
+                entry.attr = rule.attr;
+                entry.sn = tok.line;
+                entry.pos = tok.pos;
+                entry.idxTI = SaveId(lex, tok, entry.lexema);
+                LT::Add(lex.lexTable, entry);
+            }
+        }
+        catch (...)
+        {
+            Free(lex);
+            throw;
+        }
+
+        return lex;
     }
 }

@@ -142,6 +142,9 @@
     <ProjectReference Include="..\Common\Common.vcxproj">
       <Project>{48aa3452-123e-4ec3-97ef-b908933277f2}</Project>
     </ProjectReference>
+    <ProjectReference Include="..\Generator\Generator.vcxproj">
+      <Project>{7f2a16d9-12ac-4faf-aff1-28670d5764c4}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\Lexer\Lexer.vcxproj">
       <Project>{3b7642bd-3ca0-4c5a-90a1-b2bbad1d45bd}</Project>
     </ProjectReference>
@@ -153,6 +156,9 @@
     </ProjectReference>
     <ProjectReference Include="..\Syntax\Syntax.vcxproj">
       <Project>{872996bc-7952-46f2-83ca-7a09fbd53a57}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\VM\VM.vcxproj">
+      <Project>{28e0ef45-e9af-4530-b3ad-ee515117de32}</Project>
     </ProjectReference>
   </ItemGroup>
   <ItemGroup>

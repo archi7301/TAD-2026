@@ -1,5 +1,6 @@
 #pragma once
-#include <vector>
+
+#include <cstddef>
 
 #include "../Common/In.h"
 #include "../Common/LT.h"
@@ -12,8 +13,11 @@ namespace Lexer
     {
         LT::LexTable lexTable;
         IT::IdTable idTable;
-        std::vector<Error::Entry> errors;
+        Error::Entry* errors = nullptr;
+        std::size_t count = 0;
+        std::size_t capacity = 0;
     };
 
     LEX Analyze(const In::IN& in);
+    void Free(LEX& lex);
 }

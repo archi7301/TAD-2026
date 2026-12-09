@@ -1,6 +1,7 @@
 #pragma once
 
-#include "stdadx.h"
+#include <string>
+
 #include "Error.h"
 
 #ifdef IN
@@ -16,7 +17,8 @@ namespace In
         std::string original_text;
         std::string text;
         int lines = 1;
-        std::vector<Error::Entry> errors;
+        Error::Entry errors[IN_MAX_ERRORS];
+        int error_count = 0;
     };
 
     IN GetIn(const wchar_t* path);

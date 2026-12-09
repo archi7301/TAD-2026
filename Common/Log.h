@@ -1,6 +1,7 @@
 #pragma once
 
-#include "stdadx.h"
+#include <fstream>
+
 #include "Error.h"
 #include "Parm.h"
 #include "In.h"
@@ -20,21 +21,21 @@
 
 namespace Log
 {
-	struct LOG
-	{
-		std::ofstream file;
-	};
+    struct LOG
+    {
+        std::ofstream file;
+    };
 
-	LOG Open(const wchar_t* path);
-	void Close(LOG& log);
+    LOG Open(const wchar_t* path);
+    void Close(LOG& log);
 
-	void WriteHeader(LOG& log, const Parm::PARM& parm);
-	void WriteSection(LOG& log, const char* title);
-	void WriteLine(LOG& log, const char* text);
-	void WriteSource(LOG& log, const In::IN& in);
-	void WriteError(LOG& log, const Error::Entry& e);
-	void WriteLexTable(LOG& log, const LT::LexTable& table);
-	void WriteIdTable(LOG& log, const IT::IdTable& table);
+    void WriteHeader(LOG& log, const Parm::PARM& parm);
+    void WriteSection(LOG& log, const char* title);
+    void WriteLine(LOG& log, const char* text);
+    void WriteSource(LOG& log, const In::IN& in);
+    void WriteError(LOG& log, const Error::Entry& e);
+    void WriteLexTable(LOG& log, const LT::LexTable& table);
+    void WriteIdTable(LOG& log, const IT::IdTable& table);
 
-	void Flush(LOG& log);
+    void Flush(LOG& log);
 }

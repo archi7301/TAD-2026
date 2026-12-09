@@ -2,418 +2,259 @@
 #include "GRB.h"
 #include "../Common/LT.h"
 
-#include <algorithm>
-#include <array>
-#include <map>
-#include <utility>
-#include <vector>
+#include <stdexcept>
 
 namespace GRB
 {
     namespace
     {
-        using Symbol = GRBALPHABET;
-        using Production = std::vector<Symbol>;
-        using Alternatives = std::vector<Production>;
+        using Sym = GRBALPHABET;
 
-        constexpr Symbol T(char code) { return code; }
-        constexpr Symbol N(char code) { return -code; }
+        constexpr Sym S = -'S', B = -'B', F = -'F', R = -'R';
+        constexpr Sym P = -'P', PP = -'p', I = -'I', II = -'i';
+        constexpr Sym V = -'V', A = -'A', O = -'O', L = -'L', LL = -'l', G = -'G';
 
-        enum Nonterminal : Symbol
+        enum End { Func, Instr, Loop, Then, Else, Group, Arg, EndCount };
+        enum Part { Expr, Term, Name, Tail, Cmp, CmpName, CmpTail, Pipe, PipeName, PipeTail, Parts };
+
+        constexpr Sym EXPR_BASE = 128;
+        constexpr short RULES = 14 + EndCount * Parts;
+        constexpr char labels[] = "XUANTntHRJ";
+        constexpr int end_err[] = { 201, 205, 206, 207, 207, 204, 208 };
+
+        struct Data
         {
-            Program = N('S'),
-            Block = N('B'),
-            FunctionHeader = N('F'),
-            ProcHeader = N('R'),
-            Params = N('P'),
-            ParamTail = N('p'),
-            ProcBody = N('I'),
-            ProcTail = N('i'),
-            Binding = N('V'),
-            AfterInstructionName = N('A'),
-            Output = N('O'),
-            LoopBody = N('L'),
-            LoopTail = N('l'),
-            Args = N('G')
+            short size;
+            Rule rules[RULES];
         };
 
-        enum SyntaxError
+        // Набор правил выражения зависит от символа, который его завершает.
+        Sym E(End end, Part part = Expr)
         {
-            InvalidProgram = 200,
-            InvalidFunc = 201,
-            InvalidProc = 202,
-            InvalidParams = 203,
-            InvalidExpression = 204,
-            InvalidInstruction = 205,
-            InvalidLoop = 206,
-            InvalidConditional = 207,
-            InvalidArgs = 208
-        };
-
-        struct RuleData
-        {
-            int error;
-            Alternatives alternatives;
-        };
-
-        using Grammar = std::map<Symbol, RuleData>;
-
-        enum class End
-        {
-            Func, Instruction, Loop, Then, Else, Group, Arg, Count
-        };
-
-        enum class State
-        {
-            Expression,
-            Operand,
-            AfterName,
-            AfterOperand,
-            ComparedOperand,
-            ComparedName,
-            AfterComparison,
-            Receiver,
-            ReceiverName,
-            AfterReceiver,
-            Count
-        };
-
-        constexpr int contextRuleBase = 128;
-        constexpr int stateCount = static_cast<int>(State::Count);
-        constexpr int tokenAlphabetSize = 256;
-
-        // У каждого окончания выражения свой набор нетерминалов.
-        Symbol exprSymbol(End end, State state = State::Expression)
-        {
-            return static_cast<Symbol>(-(contextRuleBase + stateCount * static_cast<int>(end)
-                                        + static_cast<int>(state)));
+            return static_cast<Sym>(-(EXPR_BASE + end * Parts + part));
         }
 
-        void append(Alternatives& dest, const Alternatives& src)
+        Rule& NewRule(Data& gr, Sym left, int err)
         {
-            dest.insert(dest.end(), src.begin(), src.end());
+            if (gr.size == RULES)
+                throw std::logic_error("GRB: too many rules");
+
+            Rule& rule = gr.rules[gr.size++];
+            rule.left = left;
+            rule.error = err;
+            return rule;
         }
 
-        Alternatives followedBy(Alternatives src, Symbol next)
+        void Add(Rule& rule, Sym a, Sym b = 0, Sym c = 0,
+            Sym d = 0, Sym e = 0, Sym f = 0)
         {
-            for (auto& production : src)
-                production.push_back(next);
+            if (rule.size == MAX_ALT)
+                throw std::logic_error("GRB: too many alternatives");
 
-            return src;
+            const Sym seq[MAX_CHAIN] = { a, b, c, d, e, f };
+            Chain& chain = rule.chains[rule.size++];
+            for (short i = 0; i < MAX_CHAIN && seq[i] != 0; ++i)
+                chain.symbols[chain.size++] = seq[i];
         }
 
-        void defineProgram(Grammar& grammar)
+        void Blocks(Rule& r)
         {
-            constexpr Symbol id = T(LEX_ID);
-            constexpr Symbol left = T(LEX_LEFTHESIS);
-            constexpr Symbol right = T(LEX_RIGHTHESIS);
-            constexpr Symbol semi = T(LEX_SEMICOLON);
-            constexpr Symbol colon = T(LEX_COLON);
-            constexpr Symbol assign = T(LEX_LEFT_ARROW);
-
-            constexpr Symbol type = T(LEX_OCTET);
-            const Alternatives blocks{
-                {T(LEX_SPELL), FunctionHeader, exprSymbol(End::Func)},
-                {T(LEX_RITUAL), ProcHeader, ProcBody}
-            };
-            const Alternatives instructions{
-                {T(LEX_RUNE), Binding},
-                {T(LEX_FLUX), Binding},
-                {id, AfterInstructionName},
-                {T(LEX_CHANT), Output},
-                {T(LEX_LISTEN), id, semi},
-                {T(LEX_CYCLE), LoopBody}
-            };
-
-            Alternatives program{{T(LEX_SUMMON), T(LEX_LORE), semi, Block}};
-            append(program, blocks);
-
-            auto proc = followedBy(instructions, ProcTail);
-            auto procTail = proc;
-            procTail.push_back({T(LEX_CLOSE)});
-            procTail.push_back({T(LEX_CLOSE), Block});
-
-            auto loop = followedBy(instructions, LoopTail);
-            auto loopTail = loop;
-            loopTail.push_back({T(LEX_UNTIL), exprSymbol(End::Loop)});
-
-            grammar = {
-                {Program, {InvalidProgram, std::move(program)}},
-                {Block, {InvalidProgram, blocks}},
-                {FunctionHeader, {InvalidFunc, {
-                    {id, left, Params, T(LEX_RIGHT_ARROW), type, T(LEX_EQUALS)}
-                }}},
-                {ProcHeader, {InvalidProc, {
-                    {id, left, Params, T(LEX_EQUALS), T(LEX_OPEN)}
-                }}},
-                {Params, {InvalidParams, {{right}, {id, colon, type, ParamTail}}}},
-                {ParamTail, {InvalidParams, {{right}, {T(LEX_COMMA), Params}}}},
-                {ProcBody, {InvalidInstruction, std::move(proc)}},
-                {ProcTail, {InvalidInstruction, std::move(procTail)}},
-                {Binding, {InvalidInstruction, {{id, colon, type, assign, exprSymbol(End::Instruction)}}}},
-                {AfterInstructionName, {InvalidInstruction, {
-                    {assign, exprSymbol(End::Instruction)},
-                    {left, Args, semi}
-                }}},
-                {LoopBody, {InvalidLoop, std::move(loop)}},
-                {LoopTail, {InvalidLoop, std::move(loopTail)}}
-            };
+            Add(r, LEX_SPELL, F, E(Func));
+            Add(r, LEX_RITUAL, R, I);
         }
 
-        Alternatives operandStarts(Symbol operand, Symbol afterName, Symbol afterOperand)
+        void Stmts(Rule& r, Sym tail)
         {
-            return {
-                {T(LEX_INT_LITERAL), afterOperand},
-                {T(LEX_ID), afterName},
-                {T(LEX_FLIP), operand},
-                {T(LEX_LEFTHESIS), exprSymbol(End::Group), afterOperand}
-            };
+            Add(r, LEX_RUNE, V, tail);
+            Add(r, LEX_FLUX, V, tail);
+            Add(r, LEX_ID, A, tail);
+            Add(r, LEX_CHANT, O, tail);
+            Add(r, LEX_LISTEN, LEX_ID, LEX_SEMICOLON, tail);
+            Add(r, LEX_CYCLE, L, tail);
         }
 
-        Alternatives binaryOperations(Symbol operand)
+        void Program(Data& gr)
         {
-            return {
-                {T(LEX_STAR), operand},
-                {T(LEX_PLUS), operand},
-                {T(LEX_MINUS), operand},
-                {T(LEX_MASK), operand},
-                {T(LEX_FUSE), operand}
-            };
+            const Sym id = LEX_ID, lp = LEX_LEFTHESIS, rp = LEX_RIGHTHESIS;
+            const Sym type = LEX_OCTET, colon = LEX_COLON, eq = LEX_EQUALS;
+            const Sym put = LEX_LEFT_ARROW, semi = LEX_SEMICOLON;
+
+            Rule& start = NewRule(gr, S, 200);
+            Add(start, LEX_SUMMON, LEX_LORE, semi, B);
+            Blocks(start);
+            Blocks(NewRule(gr, B, 200));
+
+            Add(NewRule(gr, F, 201), id, lp, P, LEX_RIGHT_ARROW, type, eq);
+            Add(NewRule(gr, R, 202), id, lp, P, eq, LEX_OPEN);
+            Rule& params = NewRule(gr, P, 203);
+            Add(params, rp);
+            Add(params, id, colon, type, PP);
+            Rule& more = NewRule(gr, PP, 203);
+            Add(more, rp);
+            Add(more, LEX_COMMA, P);
+
+            Stmts(NewRule(gr, I, 205), II);
+            Rule& proc = NewRule(gr, II, 205);
+            Stmts(proc, II);
+            Add(proc, LEX_CLOSE);
+            Add(proc, LEX_CLOSE, B);
+
+            Add(NewRule(gr, V, 205), id, colon, type, put, E(Instr));
+            Rule& assign = NewRule(gr, A, 205);
+            Add(assign, put, E(Instr));
+            Add(assign, lp, G, semi);
+
+            Stmts(NewRule(gr, L, 206), LL);
+            Rule& loop = NewRule(gr, LL, 206);
+            Stmts(loop, LL);
+            Add(loop, LEX_UNTIL, E(Loop));
         }
 
-        void defineExpressions(Grammar& grammar)
+        void Atom(Rule& r, Sym term, Sym name, Sym tail)
         {
-            constexpr Symbol id = T(LEX_ID);
-            constexpr Symbol left = T(LEX_LEFTHESIS);
-            constexpr Symbol right = T(LEX_RIGHTHESIS);
-            constexpr Symbol semi = T(LEX_SEMICOLON);
-            constexpr Symbol pipe = T(LEX_TILDE_ARROW);
+            Add(r, LEX_INT_LITERAL, tail);
+            Add(r, LEX_ID, name);
+            Add(r, LEX_FLIP, term);
+            Add(r, LEX_LEFTHESIS, E(Group), tail);
+        }
 
-            const std::array<RuleData, static_cast<std::size_t>(End::Count)> endings{{
-                {InvalidFunc, {{semi}, {semi, Block}}},
-                {InvalidInstruction, {{semi}}},
-                {InvalidLoop, {{semi}}},
-                {InvalidConditional, {{T(LEX_THEN)}}},
-                {InvalidConditional, {{T(LEX_ELSE)}}},
-                {InvalidExpression, {{right}}},
-                {InvalidArgs, {{right}, {T(LEX_COMMA), Args}}}
-            }};
+        void ExprStart(Rule& r, End end)
+        {
+            Atom(r, E(end, Term), E(end, Name), E(end, Tail));
+            Add(r, LEX_WHEN, E(Then), E(Else), E(end));
+        }
 
-            for (std::size_t index = 0; index < endings.size(); ++index)
+        void Finish(Rule& r, End end)
+        {
+            switch (end)
             {
-                const auto end = static_cast<End>(index);
-                const auto& ending = endings[index];
+            case Func:  Add(r, LEX_SEMICOLON); Add(r, LEX_SEMICOLON, B); break;
+            case Instr:
+            case Loop:  Add(r, LEX_SEMICOLON); break;
+            case Then:  Add(r, LEX_THEN); break;
+            case Else:  Add(r, LEX_ELSE); break;
+            case Group: Add(r, LEX_RIGHTHESIS); break;
+            case Arg:   Add(r, LEX_RIGHTHESIS); Add(r, LEX_COMMA, G); break;
+            default: break;
+            }
+        }
 
-                const Symbol expression = exprSymbol(end);
-                const Symbol operand = exprSymbol(end, State::Operand);
-                const Symbol afterOperand = exprSymbol(end, State::AfterOperand);
-                const Symbol afterName = exprSymbol(end, State::AfterName);
-                const Symbol comparedOperand = exprSymbol(end, State::ComparedOperand);
-                const Symbol afterComparison = exprSymbol(end, State::AfterComparison);
-                const Symbol comparedName = exprSymbol(end, State::ComparedName);
-                const Symbol receiver = exprSymbol(end, State::Receiver);
-                const Symbol receiverName = exprSymbol(end, State::ReceiverName);
-                const Symbol afterReceiver = exprSymbol(end, State::AfterReceiver);
+        void TailRules(Rule& r, End end, Part part)
+        {
+            const bool cmp = part == CmpName || part == CmpTail;
+            const bool pipe = part == PipeName || part == PipeTail;
+            const Sym ops[] = { LEX_STAR, LEX_PLUS, LEX_MINUS, LEX_MASK, LEX_FUSE };
+            const Sym rel[] = { LEX_LEFT_ANGLE_BRACKET, LEX_RIGHT_ANGLE_BRACKET, LEX_EQUAL, LEX_NOT_EQUAL };
 
-                auto firstOperand = operandStarts(operand, afterName, afterOperand);
-                auto expressionStarts = firstOperand;
-                expressionStarts.push_back({
-                    T(LEX_WHEN), exprSymbol(End::Then), exprSymbol(End::Else), expression
-                });
+            if (!pipe)
+            {
+                const Sym next = E(end, cmp ? Cmp : Term);
+                for (Sym op : ops)
+                    Add(r, op, next);
 
-                auto beforeComparison = binaryOperations(operand);
-                beforeComparison.push_back({T(LEX_LEFT_ANGLE_BRACKET), comparedOperand});
-                beforeComparison.push_back({T(LEX_RIGHT_ANGLE_BRACKET), comparedOperand});
-                beforeComparison.push_back({T(LEX_EQUAL), comparedOperand});
-                beforeComparison.push_back({T(LEX_NOT_EQUAL), comparedOperand});
-                beforeComparison.push_back({pipe, receiver});
-                append(beforeComparison, ending.alternatives);
-
-                auto afterComparisonRules = binaryOperations(comparedOperand);
-                afterComparisonRules.push_back({pipe, receiver});
-                append(afterComparisonRules, ending.alternatives);
-
-                Alternatives pipeline{{pipe, receiver}};
-                append(pipeline, ending.alternatives);
-
-                auto withCall = beforeComparison;
-                withCall.push_back({left, Args, afterOperand});
-                auto comparedWithCall = afterComparisonRules;
-                comparedWithCall.push_back({left, Args, afterComparison});
-                auto receiverWithCall = pipeline;
-                receiverWithCall.push_back({left, Args, afterReceiver});
-
-                grammar.emplace(expression, RuleData{InvalidExpression, std::move(expressionStarts)});
-                grammar.emplace(operand, RuleData{ InvalidExpression, std::move(firstOperand) });
-                grammar.emplace(afterOperand, RuleData{ending.error, std::move(beforeComparison)});
-                grammar.emplace(afterName, RuleData{ending.error, std::move(withCall)});
-                grammar.emplace(comparedOperand, RuleData{ InvalidExpression, operandStarts(comparedOperand, comparedName, afterComparison) });
-                grammar.emplace(afterComparison, RuleData{ending.error, std::move(afterComparisonRules)});
-                grammar.emplace(comparedName, RuleData{ending.error, std::move(comparedWithCall)});
-                grammar.emplace(receiver, RuleData{InvalidExpression, {{id, receiverName}}});
-                grammar.emplace(receiverName, RuleData{ending.error, std::move(receiverWithCall)});
-                grammar.emplace(afterReceiver, RuleData{ending.error, std::move(pipeline)});
+                if (!cmp)
+                    for (Sym op : rel)
+                        Add(r, op, E(end, Cmp));
             }
 
-            Alternatives output{{T(LEX_STR_LITERAL), semi}};
-            append(output, grammar.at(exprSymbol(End::Instruction)).alternatives);
-            grammar.emplace(Output, RuleData{InvalidInstruction, std::move(output)});
+            Add(r, LEX_TILDE_ARROW, E(end, Pipe));
+            Finish(r, end);
 
-            Alternatives arguments{{right}};
-            append(arguments, grammar.at(exprSymbol(End::Arg)).alternatives);
-            grammar.emplace(Args, RuleData{InvalidArgs, std::move(arguments)});
+            if (part == Name)
+                Add(r, LEX_LEFTHESIS, G, E(end, Tail));
+            else if (part == CmpName)
+                Add(r, LEX_LEFTHESIS, G, E(end, CmpTail));
+            else if (part == PipeName)
+                Add(r, LEX_LEFTHESIS, G, E(end, PipeTail));
         }
 
-        Grammar buildGrammar()
+        void ExprRules(Data& gr, End end)
         {
-            Grammar grammar;
-            defineProgram(grammar);
-            defineExpressions(grammar);
+            ExprStart(NewRule(gr, E(end), 204), end);
+            Atom(NewRule(gr, E(end, Term), 204), E(end, Term), E(end, Name), E(end, Tail));
+            Atom(NewRule(gr, E(end, Cmp), 204), E(end, Cmp), E(end, CmpName), E(end, CmpTail));
+            Add(NewRule(gr, E(end, Pipe), 204), LEX_ID, E(end, PipeName));
 
-            /// После первого символа терминалы заменяются нетерминалами вида [t] -> t.
-            for (auto& entry : grammar)
-            {
-                RuleData& rule = entry.second;
-                const int aliasBase = (rule.error - InvalidProgram + 1) * tokenAlphabetSize;
-
-                for (auto& production : rule.alternatives)
-                {
-                    for (std::size_t i = 1; i < production.size(); ++i)
-                    {
-                        const Symbol terminal = production[i];
-                        if (terminal <= 0)
-                            continue;
-
-                        const Symbol alias = static_cast<Symbol>(-(aliasBase + terminal));
-                        grammar.emplace(alias, RuleData{ rule.error, {{terminal}} });
-                        production[i] = alias;
-                    }
-                }
-            }
-            return grammar;
+            const Part tails[] = { Name, Tail, CmpName, CmpTail, PipeName, PipeTail };
+            for (Part part : tails)
+                TailRules(NewRule(gr, E(end, part), end_err[end]), end, part);
         }
 
-        struct GrammarData
+        Data Build()
         {
-            std::vector<Symbol> symbols;
-            std::vector<Chain> chains;
-            std::vector<Rule> rules;
-        };
+            Data gr{};
+            Program(gr);
+            for (int i = 0; i < EndCount; ++i)
+                ExprRules(gr, static_cast<End>(i));
 
-        GrammarData compileGrammar(const Grammar& grammar)
-        {
-            std::size_t chainCount = 0;
-            std::size_t symbolCount = 0;
-            for (const auto& entry : grammar)
-            {
-                chainCount += entry.second.alternatives.size();
-                for (const auto& production : entry.second.alternatives)
-                    symbolCount += production.size();
-            }
+            Rule& output = NewRule(gr, O, 205);
+            Add(output, LEX_STR_LITERAL, LEX_SEMICOLON);
+            ExprStart(output, Instr);
 
-            GrammarData data;
-            // Резервируем место заранее, чтобы указатели на цепочки и символы не смещались.
-            data.symbols.reserve(symbolCount);
-            data.chains.reserve(chainCount);
-            data.rules.reserve(grammar.size());
-
-            for (const auto& entry : grammar)
-            {
-                const auto& rule = entry.second;
-                const auto firstChain = data.chains.size();
-                for (const auto& production : rule.alternatives)
-                {
-                    const auto firstSymbol = data.symbols.size();
-                    data.symbols.insert(data.symbols.end(), production.begin(), production.end());
-                    data.chains.push_back({static_cast<short>(production.size()),
-                                           data.symbols.data() + firstSymbol});
-                }
-
-                data.rules.push_back({entry.first, rule.error,
-                                      static_cast<short>(rule.alternatives.size()),
-                                      data.chains.data() + firstChain});
-            }
-            return data;
+            Rule& args = NewRule(gr, G, 208);
+            Add(args, LEX_RIGHTHESIS);
+            ExprStart(args, Arg);
+            return gr;
         }
 
-        constexpr char stateLabels[] = "XUANTntHRJ";
-
-        void appendSymbol(std::string& text, Symbol symbol)
+        void PrintSym(std::string& text, Sym sym)
         {
-            const char label = symbolChar(symbol);
-            if (symbol > 0)
+            if (sym > 0)
             {
-                text += label;
-                return;
-            }
-
-            const int code = -symbol;
-            if (code >= tokenAlphabetSize)
-            {
-                text += '[';
-                text += label;
-                text += ']';
+                text += symbolChar(sym);
                 return;
             }
 
             text += '<';
-            text += label;
-            if (code >= contextRuleBase)
-                text += static_cast<char>('0' + (code - contextRuleBase) / stateCount);
+            text += symbolChar(sym);
+            if (-sym >= EXPR_BASE)
+                text += static_cast<char>('0' + (-sym - EXPR_BASE) / Parts);
             text += '>';
         }
     }
 
     Greibach getGreibach()
     {
-        static const GrammarData data = compileGrammar(buildGrammar());
-        return {static_cast<short>(data.rules.size()), Program, T('$'), data.rules.data()};
+        static const Data data = Build();
+        return { data.size, S, '$', data.rules };
     }
 
-    short findRule(const Greibach& grammar, GRBALPHABET symbol)
+    short findRule(const Greibach& gr, Sym sym)
     {
-        const auto* end = grammar.rules + grammar.size;
-        const auto* rule = std::lower_bound(grammar.rules, end, symbol,
-            [](const Rule& item, GRBALPHABET key) { return item.left < key; });
-
-        if (rule == end || rule->left != symbol)
-            return -1;
-
-        return static_cast<short>(rule - grammar.rules);
-    }
-
-    short findChain(const Rule& rule, GRBALPHABET token, short from)
-    {
-        for (short i = from; i < rule.size; ++i)
-        {
-            if (rule.chains[i].symbols[0] == token)
+        for (short i = 0; i < gr.size; ++i)
+            if (gr.rules[i].left == sym)
                 return i;
-        }
+
         return -1;
     }
 
-    char symbolChar(GRBALPHABET symbol)
+    short findChain(const Rule& rule, Sym tok, short from)
     {
-        if (symbol > 0)
-            return static_cast<char>(symbol);
+        for (short i = from; i < rule.size; ++i)
+            if (rule.chains[i].symbols[0] == tok)
+                return i;
 
-        const int code = -symbol;
-        if (code >= contextRuleBase && code < tokenAlphabetSize)
-            return stateLabels[(code - contextRuleBase) % stateCount];
-
-        return static_cast<char>(code % tokenAlphabetSize);
+        return -1;
     }
 
-    std::string ruleText(const Rule& rule, short chainIndex)
+    char symbolChar(Sym sym)
     {
-        const auto& chain = rule.chains[chainIndex];
+        if (sym < 0 && -sym >= EXPR_BASE)
+            return labels[(-sym - EXPR_BASE) % Parts];
+
+        if (sym < 0)
+            return static_cast<char>(-sym);
+        return static_cast<char>(sym);
+    }
+
+    std::string ruleText(const Rule& rule, short alt)
+    {
+        const Chain& chain = rule.chains[alt];
         std::string text;
-        text.reserve(4 * (1 + chain.size) + 2);
-        appendSymbol(text, rule.left);
+        PrintSym(text, rule.left);
         text += "->";
         for (short i = 0; i < chain.size; ++i)
-            appendSymbol(text, chain.symbols[i]);
-
+            PrintSym(text, chain.symbols[i]);
         return text;
     }
 }

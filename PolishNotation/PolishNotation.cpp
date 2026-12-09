@@ -1,6 +1,5 @@
 #include "PolishNotation.h"
 
-#include <algorithm>
 #include <iostream>
 #include <sstream>
 
@@ -10,36 +9,40 @@ namespace
     using IT::ID_TYPE;
     using IT::ID_DATA_TYPE;
 
-    struct Parser
+    struct State
     {
-        const std::vector<Entry>& tokens;
-        const std::vector<IT::Entry>& ids;
-        std::vector<Entry>& out;
-        std::size_t pos;
+        LT::LexTable& lt;
+        const IT::IdTable& it;
+        bool show;
+        LT::LexTable out{};
+        LT::LexTable ops{};
+        std::size_t pos = 0;
     };
 
-    char peek(const std::vector<Entry>& tokens, std::size_t pos)
+    char Tok(const State& s, std::size_t pos)
     {
-        return pos < tokens.size() ? tokens[pos].lexema : '\0';
+        return pos < s.lt.size ? s.lt.table[pos].lexema : '\0';
     }
 
-    bool take(Parser& p, char code)
+    bool Take(State& s, char code)
     {
-        if (peek(p.tokens, p.pos) != code)
+        if (Tok(s, s.pos) != code)
             return false;
-        ++p.pos;
+
+        ++s.pos;
         return true;
     }
 
-    bool has_id(const Parser& p, const Entry& token)
+    bool HasId(const State& s, int id)
     {
-        return token.idxTI >= 0 && static_cast<std::size_t>(token.idxTI) < p.ids.size();
+        return id >= 0 && static_cast<std::size_t>(id) < s.it.size;
     }
 
-    int priority(char code)
+    int Prec(char op)
     {
-        switch (code)
+        switch (op)
         {
+        case LEX_FLIP: return 6;
         case LEX_STAR: return 5;
         case LEX_PLUS:
         case LEX_MINUS: return 4;
@@ -53,142 +56,163 @@ namespace
         }
     }
 
-    bool expression(Parser& p);
+    bool Expr(State& s);
 
-    bool call(Parser& p, bool pipeline)
+    bool Call(State& s, bool pipe)
     {
-        if (peek(p.tokens, p.pos) != LEX_ID)
+        if (Tok(s, s.pos) != LEX_ID)
             return false;
 
-        Entry token = p.tokens[p.pos++];
-        if (!has_id(p, token))
+        Entry tok = s.lt.table[s.pos++];
+        if (!HasId(s, tok.idxTI))
             return false;
 
-        const auto kind = p.ids[token.idxTI].id_type;
+        const auto kind = s.it.table[tok.idxTI].id_type;
         if (kind != ID_TYPE::FUNC && kind != ID_TYPE::LIB && kind != ID_TYPE::PROC)
             return false;
 
-        int argc = pipeline ? 1 : 0;
-        if (take(p, LEX_LEFTHESIS))
+        int argc = pipe ? 1 : 0;
+        if (Take(s, LEX_LEFTHESIS))
         {
-            if (!take(p, LEX_RIGHTHESIS))
+            if (!Take(s, LEX_RIGHTHESIS))
             {
                 do
                 {
-                    if (!expression(p))
+                    if (!Expr(s))
                         return false;
                     ++argc;
-                } while (take(p, LEX_COMMA));
+                } while (Take(s, LEX_COMMA));
 
-                if (!take(p, LEX_RIGHTHESIS))
+                if (!Take(s, LEX_RIGHTHESIS))
                     return false;
             }
         }
-        else if (!pipeline)
-        {
+        else if (!pipe)
             return false;
-        }
 
-        token.lexema = PN::CALL;
-        token.pos = argc;
-        p.out.push_back(token);
+        tok.lexema = PN::CALL;
+        tok.pos = argc;
+        LT::Add(s.out, tok);
         return true;
     }
 
-    bool operand(Parser& p)
+    bool Atom(State& s)
     {
-        switch (peek(p.tokens, p.pos))
-        {
-        case LEX_LEFTHESIS:
-            ++p.pos;
-            return expression(p) && take(p, LEX_RIGHTHESIS);
+        const char code = Tok(s, s.pos);
+        if (Take(s, LEX_LEFTHESIS))
+            return Expr(s) && Take(s, LEX_RIGHTHESIS);
 
-        case LEX_FLIP:
-        {
-            const Entry& op = p.tokens[p.pos++];
-            if (!operand(p))
-                return false;
-            p.out.push_back(op);
-            return true;
-        }
+        if (code == LEX_ID && Tok(s, s.pos + 1) == LEX_LEFTHESIS)
+            return Call(s, false);
 
-        case LEX_ID:
-            if (peek(p.tokens, p.pos + 1) == LEX_LEFTHESIS)
-                return call(p, false);
-            [[fallthrough]];
-
-        case LEX_INT_LITERAL:
-            if (!has_id(p, p.tokens[p.pos]))
-                return false;
-            p.out.push_back(p.tokens[p.pos++]);
-            return true;
-
-        default:
+        if (code != LEX_ID && code != LEX_INT_LITERAL)
             return false;
-        }
+
+        const Entry& tok = s.lt.table[s.pos++];
+        if (!HasId(s, tok.idxTI))
+            return false;
+
+        LT::Add(s.out, tok);
+        return true;
     }
 
-    bool binary(Parser& p, int minPriority)
+    void Pop(State& s)
     {
-        if (!operand(p))
-            return false;
+        LT::Add(s.out, s.ops.table[--s.ops.size]);
+    }
 
+    bool Infix(State& s)
+    {
+        // Вложенное выражение снимает только свои операторы.
+        const std::size_t base = s.ops.size;
         for (;;)
         {
-            const int level = priority(peek(p.tokens, p.pos));
-            if (level < minPriority)
-                return true;
+            while (Tok(s, s.pos) == LEX_FLIP)
+                LT::Add(s.ops, s.lt.table[s.pos++]);
 
-            const Entry& op = p.tokens[p.pos++];
-            if (!binary(p, level + 1))
+            if (!Atom(s))
                 return false;
-            p.out.push_back(op);
+
+            const char op = Tok(s, s.pos);
+            const int prec = Prec(op);
+            if (prec == 0 || op == LEX_FLIP)
+                break;
+
+            while (s.ops.size > base && Prec(s.ops.table[s.ops.size - 1].lexema) >= prec)
+                Pop(s);
+
+            LT::Add(s.ops, s.lt.table[s.pos++]);
         }
+
+        while (s.ops.size > base)
+            Pop(s);
+
+        return true;
     }
 
-    bool expression(Parser& p)
+    void Patch(State& s, std::size_t jump)
     {
-        if (take(p, LEX_WHEN))
-        {
-            if (!expression(p) || !take(p, LEX_THEN))
-                return false;
+        // Смещение отсчитывается от следующей лексемы ОПЗ.
+        s.out.table[jump].pos = static_cast<int>(s.out.size - jump - 1);
+    }
 
-            const auto onFalse = p.out.size();
-            p.out.push_back({ PN::JUMP_FALSE });
-            if (!expression(p) || !take(p, LEX_ELSE))
-                return false;
-
-            const auto onEnd = p.out.size();
-            p.out.push_back({ PN::JUMP });
-            // Смещение считается от позиции сразу после команды перехода.
-            p.out[onFalse].pos = static_cast<int>(p.out.size() - onFalse - 1);
-
-            if (!expression(p))
-                return false;
-
-            p.out[onEnd].pos = static_cast<int>(p.out.size() - onEnd - 1);
-            return true;
-        }
-
-        if (!binary(p, 1))
+    bool When(State& s)
+    {
+        if (!Expr(s) || !Take(s, LEX_THEN))
             return false;
 
-        while (take(p, LEX_TILDE_ARROW))
+        const std::size_t jz = s.out.size;
+        LT::Add(s.out, { PN::JUMP_FALSE });
+        if (!Expr(s) || !Take(s, LEX_ELSE))
+            return false;
+
+        const std::size_t jmp = s.out.size;
+        LT::Add(s.out, { PN::JUMP });
+        Patch(s, jz);
+
+        if (!Expr(s))
+            return false;
+
+        Patch(s, jmp);
+        return true;
+    }
+
+    bool Expr(State& s)
+    {
+        if (Take(s, LEX_WHEN))
+            return When(s);
+
+        if (!Infix(s))
+            return false;
+
+        while (Take(s, LEX_TILDE_ARROW))
         {
-            if (!call(p, true))
+            if (!Call(s, true))
                 return false;
         }
         return true;
     }
 
-    void print_token(std::ostream& out, const Entry& token, const IT::IdTable& ids)
+    bool PrintCmd(std::ostream& out, const Entry& tok)
     {
-        switch (token.lexema)
+        switch (tok.lexema)
         {
-        case LEX_ID: out << ids.table[token.idxTI].name; break;
+        case PN::CALL:       out << '@' << tok.pos << '[' << tok.idxTI << ']'; break;
+        case PN::JUMP_FALSE: out << "JZ(+" << tok.pos << ')'; break;
+        case PN::JUMP:       out << "JMP(+" << tok.pos << ')'; break;
+        default:             return false;
+        }
+        return true;
+    }
+
+    void PrintTok(std::ostream& out, const Entry& tok, const IT::IdTable& ids)
+    {
+        switch (tok.lexema)
+        {
+        case LEX_ID: out << ids.table[tok.idxTI].name; break;
         case LEX_INT_LITERAL:
         {
-            const auto& id = ids.table[token.idxTI];
+            const auto& id = ids.table[tok.idxTI];
             if (id.id_data_type == ID_DATA_TYPE::TRUTH)
                 out << (id.value ? "yes" : "no");
             else
@@ -202,90 +226,150 @@ namespace
         case LEX_WHEN: out << "when"; break;
         case LEX_THEN: out << "then"; break;
         case LEX_ELSE: out << "else"; break;
-        case PN::CALL: out << '@' << token.pos << '[' << token.idxTI << ']'; break;
-        case PN::JUMP_FALSE: out << "JZ(+" << token.pos << ')'; break;
-        case PN::JUMP: out << "JMP(+" << token.pos << ')'; break;
-        default: out << token.lexema; break;
+        default:
+            if (!PrintCmd(out, tok))
+                out << tok.lexema;
+            break;
         }
     }
 
-    void print(std::ostream& out, const Entry* tokens, std::size_t count,
+    void Print(std::ostream& out, const Entry* tokens, std::size_t count,
         const IT::IdTable& ids)
     {
         for (std::size_t i = 0; i < count; ++i)
         {
             if (i != 0)
                 out << ' ';
-            print_token(out, tokens[i], ids);
+            PrintTok(out, tokens[i], ids);
         }
         out << '\n';
     }
 
-    bool convert(std::size_t& pos, LT::LexTable& lt, const IT::IdTable& it,
-        std::vector<Entry>& out, std::ostream* log)
+    bool Convert(State& s, std::size_t start, std::ostream* log)
     {
-        out.clear();
-        Parser p{ lt.table, it.table, out, pos };
-        if (!expression(p) || peek(p.tokens, p.pos) != LEX_SEMICOLON ||
-            out.size() > p.pos - pos)
+        s.pos = start;
+        s.out.size = 0;
+        s.ops.size = 0;
+        if (!Expr(s) || Tok(s, s.pos) != LEX_SEMICOLON || s.out.size > s.pos - start)
             return false;
 
         std::ostringstream text;
         text << "Исходное: ";
-        print(text, lt.table.data() + pos, p.pos - pos, it);
+        Print(text, s.lt.table + start, s.pos - start, s.it);
         text << "ОПЗ:      ";
-        print(text, out.data(), out.size(), it);
+        Print(text, s.out.table, s.out.size, s.it);
         text << '\n';
-        const auto result = text.str();
-        std::cout << result;
+        const std::string line = text.str();
+        if (s.show)
+            std::cout << line;
         if (log)
-            *log << result;
+            *log << line;
 
-        std::copy(out.begin(), out.end(), lt.table.begin() + pos);
-        std::fill(lt.table.begin() + pos + out.size(), lt.table.begin() + p.pos,
-            Entry{ PN::FILL });
-        pos = p.pos;
+        for (std::size_t i = 0; i < s.out.size; ++i)
+            s.lt.table[start + i] = s.out.table[i];
+
+        for (std::size_t i = start + s.out.size; i < s.pos; ++i)
+            s.lt.table[i] = Entry{ PN::FILL };
+
         return true;
     }
-}
 
-bool PolishNotation(int lexPos, LT::LexTable& lexTable, IT::IdTable& idTable)
-{
-    if (lexPos < 0)
-        return false;
-
-    std::size_t pos = static_cast<std::size_t>(lexPos);
-    std::vector<LT::Entry> out;
-    return convert(pos, lexTable, idTable, out, nullptr);
-}
-
-int PN::Transform(LT::LexTable& lexTable, IT::IdTable& idTable, std::ostream* log)
-{
-    auto& tokens = lexTable.table;
-    std::vector<LT::Entry> out;
-
-    for (std::size_t pos = 0; pos < tokens.size(); ++pos)
+    bool IsProc(const State& s, std::size_t pos)
     {
-        const char code = tokens[pos].lexema;
-        const char next = peek(tokens, pos + 1);
+        if (pos == 0 || Tok(s, pos) != LEX_ID || Tok(s, pos + 1) != LEX_LEFTHESIS ||
+            Tok(s, pos - 1) == LEX_RITUAL)
+            return false;
 
-        if ((code == LEX_EQUALS && next != LEX_OPEN) ||
-            code == LEX_LEFT_ARROW || code == LEX_UNTIL ||
-            (code == LEX_CHANT && next != LEX_STR_LITERAL))
-        {
-            ++pos;
-        }
-        else if (code != LEX_ID || next != LEX_LEFTHESIS || pos == 0 ||
-            tokens[pos - 1].lexema == LEX_RITUAL ||
-            tokens[pos].idxTI < 0 ||
-            idTable.table[tokens[pos].idxTI].id_type != ID_TYPE::PROC)
-        {
-            continue;
-        }
-
-        if (!convert(pos, lexTable, idTable, out, log))
-            return static_cast<int>(pos);
+        const int id = s.lt.table[pos].idxTI;
+        return HasId(s, id) && s.it.table[id].id_type == ID_TYPE::PROC;
     }
 
-    return -1;
+    int Walk(State& s, std::ostream* log)
+    {
+        for (std::size_t i = 0; i < s.lt.size; ++i)
+        {
+            const char code = Tok(s, i);
+            const char next = Tok(s, i + 1);
+            if ((code == LEX_EQUALS && next != LEX_OPEN) || code == LEX_LEFT_ARROW ||
+                code == LEX_UNTIL || (code == LEX_CHANT && next != LEX_STR_LITERAL))
+                ++i;
+            else if (!IsProc(s, i))
+                continue;
+
+            if (!Convert(s, i, log))
+                return static_cast<int>(i);
+            i = s.pos;
+        }
+        return -1;
+    }
+
+    void Free(State& s)
+    {
+        LT::Free(s.ops);
+        LT::Free(s.out);
+    }
+
+    int Run(LT::LexTable& lt, const IT::IdTable& it, int one, std::ostream* log, bool show)
+    {
+        State s{ lt, it, show };
+        try
+        {
+            int failed;
+            if (one < 0)
+                failed = Walk(s, log);
+            else
+                failed = Convert(s, static_cast<std::size_t>(one), log) ? -1 : one;
+
+            Free(s);
+            return failed;
+        }
+        catch (...)
+        {
+            Free(s);
+            throw;
+        }
+    }
+}
+
+bool PolishNotation(int pos, LT::LexTable& lt, IT::IdTable& it)
+{
+    return pos >= 0 && Run(lt, it, pos, nullptr, true) == -1;
+}
+
+int PN::Transform(LT::LexTable& lt, IT::IdTable& it, std::ostream* log, bool show)
+{
+    return Run(lt, it, -1, log, show);
+}
+
+void PN::WriteTable(std::ostream& out, const LT::LexTable& lt)
+{
+    int line = 0;
+    for (std::size_t i = 0; i < lt.size; ++i)
+    {
+        const auto& tok = lt.table[i];
+        if (tok.lexema == PN::FILL)
+            continue;
+
+        if (tok.sn != 0 && tok.sn != line)
+        {
+            if (line != 0)
+                out << '\n';
+
+            line = tok.sn;
+            if (line < 10)
+                out << '0';
+            out << line;
+        }
+
+        out << ' ';
+        if (PrintCmd(out, tok))
+            continue;
+
+        out << tok.lexema;
+        if (tok.idxTI != LT::LT_TI_NULLIDX)
+            out << '[' << tok.idxTI << ']';
+    }
+
+    if (line != 0)
+        out << '\n';
 }
