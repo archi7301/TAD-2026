@@ -1,0 +1,47 @@
+-- TAD-2026 defense demo
+summon lore;
+
+spell twice(n: octet) -> octet = n + n;
+spell sub(a: octet, b: octet) -> octet = a - b;
+spell even(n: octet) -> truth = n & 1 == 0;
+spell clamp(n: octet) -> octet = when n > 10 then 10 else n;
+
+ritual show(n: octet, flag: truth) = open
+    chant n;
+    chant flag;
+close
+
+ritual main() = open
+    flux input: octet <- 0;
+    flux flag: truth <- no;
+    chant 'Enter octet and truth (for example 7 yes):';
+    listen input;
+    listen flag;
+    chant 'Input:';
+    show(input, flag);
+
+    chant 'Expressions:';
+    rune bits: octet <- (~12 & 10) | (12 * 2 - 1);
+    chant bits;
+    chant even(input);
+    chant input ~> twice ~> clamp;
+    chant input ~> sub(1);
+    chant when flag then 1 else 0;
+    chant 255 + 1;
+    chant 2 < 3;
+    chant 2 != 2;
+
+    chant 'Loop:';
+    flux i: octet <- 0;
+    cycle
+        rune sq: octet <- i * i;
+        chant sq;
+        i <- i + 1;
+    until i == 3;
+
+    chant 'Lore (day, month, hour, minute):';
+    chant day();
+    chant month();
+    chant hour();
+    chant minute();
+close
