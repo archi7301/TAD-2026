@@ -2,7 +2,7 @@
 setlocal DisableDelayedExpansion
 set "exe=%~dp0..\Release\TAD-2026.exe"
 set "src=%~1"
-if not defined src set "src=%~dp0demo.tad"
+if not defined src set "src=%~dp0final.tad"
 
 set "status=2"
 if not exist "%exe%" (
